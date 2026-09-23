@@ -112,8 +112,9 @@ export function runQuantMomentumBacktest(config: BacktestConfig): BacktestSummar
   } = config;
 
   const effectiveSL: StopLossMode =
+    (trailingRule && trailingRule !== 'none' ? trailingRule : null) ||
     config.stopLossMode ||
-    (trailingRule && trailingRule !== 'none' ? trailingRule : (stopLossPct > 0 ? 'static' : 'none'));
+    (stopLossPct > 0 ? 'static' : 'none');
 
   const effectiveStartCapital =
     investmentMode === 'sip' && initialCapital === 0 ? sipMonthlyAmount : initialCapital;
@@ -376,8 +377,23 @@ export function runQuantMomentumBacktest(config: BacktestConfig): BacktestSummar
         }
 
         if (isMacroCashMonth) {
-          // Macro filter moved portfolio into 100% Cash / Liquid returns: avoids the waterfall crash!
-          sMonthRet = 0.25; // Cash / liquid yield for the month
+          // Macro filter moved portfolio into defensive cash / ETF returns
+          const defType = config.defensiveAssetType || 'liquid_fund';
+          let defMonthYieldPct = 0;
+          if (defType === 'gold_etf') {
+            const yrGold = GOLD_HISTORICAL_RETURNS[yr] ?? 12.0;
+            defMonthYieldPct = (Math.pow(1 + yrGold / 100, 1 / 12) - 1) * 100 + (bMonthRet < -2 ? 1.0 : -0.2);
+          } else if (defType === 'cash_zero') {
+            defMonthYieldPct = 0.0;
+          } else if (defType === 'fixed_deposit') {
+            const fdAnnual = config.defensiveCashYieldPct ?? 6.5;
+            defMonthYieldPct = (Math.pow(1 + fdAnnual / 100, 1 / 12) - 1) * 100;
+          } else {
+            // liquid_fund / custom
+            const annualYield = config.defensiveCashYieldPct ?? 6.5;
+            defMonthYieldPct = (Math.pow(1 + annualYield / 100, 1 / 12) - 1) * 100;
+          }
+          sMonthRet = defMonthYieldPct;
         } else if (stopLossPct > 0) {
           // Losses contained by stop loss
           sMonthRet = bMonthRet * slDrawdownMitigation;

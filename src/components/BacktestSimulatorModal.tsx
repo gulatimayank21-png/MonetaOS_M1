@@ -36,6 +36,10 @@ import {
   PiggyBank,
   Coins,
   PieChart,
+  Bookmark,
+  BookmarkPlus,
+  Briefcase,
+  ArrowRight,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -60,15 +64,31 @@ import {
   MacroRegimeFilter,
   BacktestWeightStrategy,
   InvestmentMode,
+  SavedStrategy,
 } from '../types';
 import { runQuantMomentumBacktest } from '../utils/backtestEngine';
 import { useHistoricalDataSync } from '../hooks/useHistoricalDataSync';
+import { SaveStrategyModal } from './SaveStrategyModal';
+import { ApplyStrategyModal } from './ApplyStrategyModal';
+import { SavedStrategiesListModal } from './SavedStrategiesListModal';
+import {
+  getSavedStrategies,
+  saveStrategy,
+  applyStrategyToPortfolio,
+} from '../utils/portfolioStrategyManager';
 
 interface BacktestSimulatorModalProps {
   isOpen: boolean;
   onClose: () => void;
   initialStopLoss?: number;
   initialTargetGain?: number;
+  initialConfig?: BacktestConfig;
+  onApplyStrategyToPortfolio?: (
+    strategy: SavedStrategy,
+    targetMode: 'live' | 'new',
+    newPortfolioName?: string,
+    newPortfolioCapital?: number
+  ) => void;
 }
 
 export const BacktestSimulatorModal: React.FC<BacktestSimulatorModalProps> = ({
@@ -76,7 +96,29 @@ export const BacktestSimulatorModal: React.FC<BacktestSimulatorModalProps> = ({
   onClose,
   initialStopLoss = 8,
   initialTargetGain = 25,
+  initialConfig,
+  onApplyStrategyToPortfolio,
 }) => {
+  // Saved strategy & Apply to Portfolio dialog state
+  const [isSaveModalOpen, setIsSaveModalOpen] = useState(false);
+  const [isApplyModalOpen, setIsApplyModalOpen] = useState(false);
+  const [isSavedListOpen, setIsSavedListOpen] = useState(false);
+  const [targetApplyStrategy, setTargetApplyStrategy] = useState<SavedStrategy | null>(null);
+  const [savedStrategiesCount, setSavedStrategiesCount] = useState(0);
+
+  useEffect(() => {
+    if (isOpen) {
+      setSavedStrategiesCount(getSavedStrategies().length);
+    }
+  }, [isOpen, isSaveModalOpen, isSavedListOpen]);
+
+  // Synchronize when an initialConfig is passed into the backtester
+  useEffect(() => {
+    if (isOpen && initialConfig) {
+      setConfig({ ...initialConfig });
+    }
+  }, [isOpen, initialConfig]);
+
   // Background WASM SQLite & IndexedDB Sync Hook
   const {
     status: syncStatus,
@@ -98,33 +140,33 @@ export const BacktestSimulatorModal: React.FC<BacktestSimulatorModalProps> = ({
 
   // Configurable backtest parameters
   const [config, setConfig] = useState<BacktestConfig>({
-    investmentMode: 'lumpsum',
+    investmentMode: 'sip',
     initialCapital: 1000000, // ₹10 Lakhs
     sipMonthlyAmount: 25000, // ₹25,000 / month
     sipDayOfMonth: 1,
     sipAnnualStepUpPct: 10, // +10% annual step up
     portfolioSize: 10,
-    maxPositionWeightPct: undefined, // Auto equal weighting: 100% / portfolioSize
-    weightStrategy: 'atr_momentum_parity', // Volatility-Adjusted Momentum parity
-    retentionBufferRank: 25,
-    defensiveAssetType: 'liquid_fund',
-    defensiveCashYieldPct: 6.5,
-    stopLossMode: initialStopLoss === 0 ? 'none' : 'static',
-    stopLossPct: initialStopLoss !== undefined && initialStopLoss > 0 ? initialStopLoss : 8,
-    targetGainPct: initialTargetGain !== undefined ? initialTargetGain : 25,
-    trailingRule: initialStopLoss === 0 ? 'none' : 'static',
-    rebalanceCadence: 'first_day_monthly',
+    maxPositionWeightPct: 25, // 25% single stock maximum cap
+    weightStrategy: 'rank_decay', // Rank Decay tiered (1/Rank^0.65)
+    retentionBufferRank: 35, // Top 35 Retention Buffer
+    defensiveAssetType: 'gold_etf', // GOLDBEES
+    defensiveCashYieldPct: 12.0,
+    stopLossMode: 'none',
+    stopLossPct: 0,
+    targetGainPct: 0,
+    trailingRule: 'none',
+    rebalanceCadence: 'weekly_wednesday', // Every week - Wednesday
     enforce52WHigh: true,
     maxDistance52WHighPct: 15,
     macroFilter: 'none',
-    vixThreshold: 25,
+    vixThreshold: 30,
     circuitBreakers: {
       enabled: true,
       logic: 'OR',
       benchmarkTrend: {
         enabled: true,
         index: 'NIFTY500',
-        indicator: '200_EMA',
+        indicator: '200_DMA',
       },
       vixSpike: {
         enabled: true,
@@ -133,8 +175,8 @@ export const BacktestSimulatorModal: React.FC<BacktestSimulatorModalProps> = ({
       marketBreadth: {
         enabled: true,
         indicator: '50_EMA',
-        thresholdPct: 45,
-        reEntryThresholdPct: 50,
+        thresholdPct: 40,
+        reEntryThresholdPct: 40,
       },
       rapidDrawdown: {
         enabled: false,
@@ -506,6 +548,49 @@ export const BacktestSimulatorModal: React.FC<BacktestSimulatorModalProps> = ({
                       Run Real-Data Backtest
                     </>
                   )}
+                </button>
+
+                {/* Saved Strategies Library Button */}
+                <button
+                  type="button"
+                  onClick={() => setIsSavedListOpen(true)}
+                  className="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-white border border-purple-300 text-purple-800 hover:bg-purple-50 transition-colors inline-flex items-center gap-1.5 shadow-2xs cursor-pointer"
+                  title="View and manage saved strategy setups"
+                >
+                  <Bookmark className="w-3.5 h-3.5 text-purple-600" />
+                  <span>Saved Strategies</span>
+                  {savedStrategiesCount > 0 && (
+                    <span className="px-1.5 py-0.2 rounded-full bg-purple-100 text-purple-900 font-mono text-[10px]">
+                      {savedStrategiesCount}
+                    </span>
+                  )}
+                </button>
+
+                {/* Save Current Strategy Button */}
+                <button
+                  type="button"
+                  onClick={() => setIsSaveModalOpen(true)}
+                  disabled={isExecutingQuery}
+                  className="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-purple-50 border border-purple-300 text-purple-900 hover:bg-purple-100 transition-colors inline-flex items-center gap-1.5 shadow-2xs cursor-pointer disabled:opacity-50"
+                  title="Save current backtested strategy parameters to library"
+                >
+                  <BookmarkPlus className="w-3.5 h-3.5 text-purple-700" />
+                  <span>Save Strategy</span>
+                </button>
+
+                {/* Apply to Portfolio Button */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTargetApplyStrategy(null);
+                    setIsApplyModalOpen(true);
+                  }}
+                  disabled={isExecutingQuery}
+                  className="px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white transition-colors inline-flex items-center gap-1.5 shadow-xs cursor-pointer disabled:opacity-50"
+                  title="Apply this strategy to Live Portfolio or Create a New Portfolio"
+                >
+                  <Briefcase className="w-3.5 h-3.5" />
+                  <span>Apply to Portfolio</span>
                 </button>
               </div>
             </div>
@@ -1179,7 +1264,7 @@ export const BacktestSimulatorModal: React.FC<BacktestSimulatorModalProps> = ({
 
                   {config.enforce52WHigh && (
                     <div className="flex items-center justify-between gap-1">
-                      {[5, 8, 10, 12, 15].map((pct) => (
+                      {[5, 8, 10, 12, 15, 20].map((pct) => (
                         <button
                           key={pct}
                           type="button"
@@ -1435,16 +1520,16 @@ export const BacktestSimulatorModal: React.FC<BacktestSimulatorModalProps> = ({
                         circuitBreakers: {
                           enabled: true,
                           logic: 'OR',
-                          benchmarkTrend: { enabled: true, index: 'NIFTY500', indicator: '200_EMA' },
-                          vixSpike: { enabled: false, threshold: 30 },
-                          marketBreadth: { enabled: true, indicator: '50_EMA', thresholdPct: 45 },
+                          benchmarkTrend: { enabled: true, index: 'NIFTY500', indicator: '200_DMA' },
+                          vixSpike: { enabled: true, threshold: 30 },
+                          marketBreadth: { enabled: true, indicator: '50_EMA', thresholdPct: 40, reEntryThresholdPct: 40 },
                           rapidDrawdown: { enabled: false, dropPct: 6 },
                         },
                       })
                     }
                     className="px-2 py-0.5 rounded-full bg-white text-slate-700 border border-slate-200 hover:bg-slate-50 transition-colors text-[10px]"
                   >
-                    📊 Trend + Breadth Guard
+                    📊 Strategy Canonical (200 SMA + VIX 30 + Breadth 40%)
                   </button>
 
                   <button
@@ -1455,16 +1540,16 @@ export const BacktestSimulatorModal: React.FC<BacktestSimulatorModalProps> = ({
                         circuitBreakers: {
                           enabled: true,
                           logic: 'OR',
-                          benchmarkTrend: { enabled: true, index: 'NIFTY500', indicator: '200_EMA' },
+                          benchmarkTrend: { enabled: true, index: 'NIFTY500', indicator: '200_DMA' },
                           vixSpike: { enabled: false, threshold: 30 },
-                          marketBreadth: { enabled: false, indicator: '50_EMA', thresholdPct: 45 },
+                          marketBreadth: { enabled: false, indicator: '50_EMA', thresholdPct: 40, reEntryThresholdPct: 40 },
                           rapidDrawdown: { enabled: false, dropPct: 6 },
                         },
                       })
                     }
                     className="px-2 py-0.5 rounded-full bg-white text-slate-700 border border-slate-200 hover:bg-slate-50 transition-colors text-[10px]"
                   >
-                    📈 Benchmark 200 EMA Only
+                    📈 Benchmark 200 SMA Only
                   </button>
                 </div>
 
@@ -1650,8 +1735,8 @@ export const BacktestSimulatorModal: React.FC<BacktestSimulatorModalProps> = ({
                                 marketBreadth: {
                                   enabled: e.target.checked,
                                   indicator: config.circuitBreakers?.marketBreadth?.indicator ?? '50_EMA',
-                                  thresholdPct: config.circuitBreakers?.marketBreadth?.thresholdPct ?? 45,
-                                  reEntryThresholdPct: config.circuitBreakers?.marketBreadth?.reEntryThresholdPct ?? 50,
+                                  thresholdPct: config.circuitBreakers?.marketBreadth?.thresholdPct ?? 40,
+                                  reEntryThresholdPct: config.circuitBreakers?.marketBreadth?.reEntryThresholdPct ?? 40,
                                 },
                               },
                             })
@@ -1661,7 +1746,7 @@ export const BacktestSimulatorModal: React.FC<BacktestSimulatorModalProps> = ({
                         3. Market Breadth Health
                       </label>
                       <span className="text-[10px] font-mono font-bold text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200/60">
-                        Exit &lt;{config.circuitBreakers.marketBreadth?.thresholdPct ?? 45}% | Re-Entry &ge;{config.circuitBreakers.marketBreadth?.reEntryThresholdPct ?? 50}%
+                        Exit &lt;{config.circuitBreakers.marketBreadth?.thresholdPct ?? 40}% | Re-Entry &ge;{config.circuitBreakers.marketBreadth?.reEntryThresholdPct ?? 40}%
                       </span>
                     </div>
 
@@ -1848,14 +1933,22 @@ export const BacktestSimulatorModal: React.FC<BacktestSimulatorModalProps> = ({
                   <div>
                     <div className="flex items-center gap-2">
                       <h4 className="text-xs font-bold text-slate-900">
-                        Idle Cash & Defensive Asset Deployment (Yield While in Cash)
+                        Idle Cash &amp; Defensive Asset Deployment (Yield While in Cash)
                       </h4>
                       <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
-                        Current Yield: {config.defensiveCashYieldPct ?? 6.5}% p.a.
+                        {config.defensiveAssetType === 'gold_etf'
+                          ? 'Real Daily GOLDBEES Data'
+                          : config.defensiveAssetType === 'liquid_fund'
+                          ? 'Real Daily LIQUIDBEES (~6.5% p.a.)'
+                          : config.defensiveAssetType === 'fixed_deposit'
+                          ? '6.5% p.a. (Fixed Deposit)'
+                          : config.defensiveAssetType === 'cash_zero'
+                          ? '0.0% p.a. (Pure Cash Drag)'
+                          : `${config.defensiveCashYieldPct ?? 6.5}% p.a. (Custom Yield)`}
                       </span>
                     </div>
                     <p className="text-[10px] text-slate-600">
-                      When circuit breakers trigger (100% Cash) or open slots exist, deploy idle cash into interest-bearing low-risk assets to eliminate cash drag.
+                      When circuit breakers trigger (100% Cash) or open slots exist, deploy idle cash into real defensive assets with exact dates overlap.
                     </p>
                   </div>
                 </div>
@@ -1906,10 +1999,10 @@ export const BacktestSimulatorModal: React.FC<BacktestSimulatorModalProps> = ({
                 >
                   <div className="flex items-center justify-between mb-1">
                     <span className="font-bold text-xs text-emerald-900">2. Liquid / Arbitrage Fund</span>
-                    <span className="text-[10px] font-mono font-bold bg-emerald-100 text-emerald-800 px-1 py-0.5 rounded">6.5% p.a.</span>
+                    <span className="text-[10px] font-mono font-bold bg-emerald-100 text-emerald-800 px-1 py-0.5 rounded">6.5% p.a. (Liquid)</span>
                   </div>
                   <p className="text-[10px] text-slate-500 line-clamp-2">
-                    Overnight / Liquid MF or RBI T-Bills (Zerodha Liquidcase / LIQUIDBEES).
+                    Overnight / Liquid MF or RBI T-Bills (LIQUIDBEES / LIQUIDCASE) with daily dividend unit compounding (~6.5% p.a.).
                   </p>
                 </button>
 
@@ -1920,7 +2013,7 @@ export const BacktestSimulatorModal: React.FC<BacktestSimulatorModalProps> = ({
                     setConfig({
                       ...config,
                       defensiveAssetType: 'fixed_deposit',
-                      defensiveCashYieldPct: 7.5,
+                      defensiveCashYieldPct: 6.5,
                     })
                   }
                   className={`p-2.5 rounded-lg border text-left transition-all ${
@@ -1931,10 +2024,10 @@ export const BacktestSimulatorModal: React.FC<BacktestSimulatorModalProps> = ({
                 >
                   <div className="flex items-center justify-between mb-1">
                     <span className="font-bold text-xs text-blue-900">3. Fixed Deposit (FD)</span>
-                    <span className="text-[10px] font-mono font-bold bg-blue-100 text-blue-800 px-1 py-0.5 rounded">7.5% p.a.</span>
+                    <span className="text-[10px] font-mono font-bold bg-blue-100 text-blue-800 px-1 py-0.5 rounded">6.5% p.a.</span>
                   </div>
                   <p className="text-[10px] text-slate-500 line-clamp-2">
-                    1-Year Bank FD rate / High-grade corporate senior debt instrument.
+                    1-Year Bank FD rate / High-grade senior corporate debt instrument (6.5% p.a. fixed).
                   </p>
                 </button>
 
@@ -1956,10 +2049,10 @@ export const BacktestSimulatorModal: React.FC<BacktestSimulatorModalProps> = ({
                 >
                   <div className="flex items-center justify-between mb-1">
                     <span className="font-bold text-xs text-amber-900">4. Gold ETF (GOLDBEES)</span>
-                    <span className="text-[10px] font-mono font-bold bg-amber-100 text-amber-800 px-1 py-0.5 rounded">12.0% p.a.</span>
+                    <span className="text-[10px] font-mono font-bold bg-amber-100 text-amber-800 px-1 py-0.5 rounded">Real GOLDBEES</span>
                   </div>
                   <p className="text-[10px] text-slate-500 line-clamp-2">
-                    Domestic Gold ETF / Sovereign Gold Bonds (10Y historical gold trend).
+                    Actual daily OHLCV prices from GOLDBEES with exact date-by-date overlap during cash preservation.
                   </p>
                 </button>
 
@@ -1997,6 +2090,48 @@ export const BacktestSimulatorModal: React.FC<BacktestSimulatorModalProps> = ({
                   </div>
                 </div>
               </div>
+            </div>
+          </div>
+
+          {/* Strategy Save & Deployment Banner */}
+          <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl bg-gradient-to-r from-purple-50 via-indigo-50/50 to-white border border-purple-200/90 shadow-2xs">
+            <div className="flex items-center gap-2.5">
+              <div className="p-2 rounded-lg bg-purple-600 text-white shadow-xs shrink-0">
+                <Sparkles className="w-4 h-4" />
+              </div>
+              <div>
+                <div className="text-xs font-bold text-slate-900 flex items-center gap-2">
+                  <span>Save Strategy &amp; Put to Use</span>
+                  <span className="text-[10px] font-bold px-2 py-0.2 rounded-full bg-purple-100 text-purple-800 border border-purple-200">
+                    {config.portfolioSize} Stocks • {config.weightStrategy?.replace(/_/g, ' ') || 'ATR Parity'}
+                  </span>
+                </div>
+                <div className="text-[11px] text-slate-600 mt-0.5">
+                  Save this quantitative configuration to your library or deploy it directly to your Live Portfolio or a new dedicated portfolio.
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setIsSaveModalOpen(true)}
+                className="px-3 py-1.5 rounded-lg text-xs font-bold bg-white border border-purple-300 text-purple-800 hover:bg-purple-50 transition-colors inline-flex items-center gap-1.5 shadow-2xs cursor-pointer"
+              >
+                <BookmarkPlus className="w-3.5 h-3.5 text-purple-600" />
+                <span>Save Strategy</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTargetApplyStrategy(null);
+                  setIsApplyModalOpen(true);
+                }}
+                className="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white transition-colors inline-flex items-center gap-1.5 shadow-xs cursor-pointer"
+              >
+                <Briefcase className="w-3.5 h-3.5" />
+                <span>Apply to Portfolio</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
             </div>
           </div>
 
@@ -2473,7 +2608,7 @@ export const BacktestSimulatorModal: React.FC<BacktestSimulatorModalProps> = ({
                       type="monotone"
                       stackId="1"
                       dataKey="cashPct"
-                      name={`Cash / Defensive Yield Asset (${config.defensiveAssetType === 'gold_etf' ? 'Gold ETF' : config.defensiveAssetType === 'fixed_deposit' ? 'Fixed Deposit' : config.defensiveAssetType === 'cash_zero' ? 'Pure Cash' : 'Liquid Fund'} @ ${config.defensiveCashYieldPct ?? 6.5}% p.a.)`}
+                      name={`Defensive Asset (${config.defensiveAssetType === 'gold_etf' ? 'Gold ETF (Real GOLDBEES NAV)' : config.defensiveAssetType === 'fixed_deposit' ? 'Fixed Deposit @ 6.5% p.a.' : config.defensiveAssetType === 'cash_zero' ? 'Pure Cash @ 0%' : `Liquid Fund @ ${config.defensiveCashYieldPct ?? 6.5}% p.a.`})`}
                       stroke="#d97706"
                       strokeWidth={1.5}
                       fillOpacity={1}
@@ -2516,14 +2651,16 @@ export const BacktestSimulatorModal: React.FC<BacktestSimulatorModalProps> = ({
 
                   <div className="p-3 rounded-lg bg-emerald-50/80 border border-emerald-200">
                     <div className="text-[11px] font-bold text-emerald-900 flex items-center justify-between">
-                      <span>Yield Generated on Idle Cash</span>
+                      <span>{config.defensiveAssetType === 'gold_etf' ? 'Gain Generated on Gold' : 'Yield Generated on Idle Cash'}</span>
                       <Coins className="w-3.5 h-3.5 text-emerald-700" />
                     </div>
                     <div className="mt-1 text-xl font-bold font-mono text-emerald-950">
                       +₹{(summary.totalDefensiveYieldEarned ?? 0).toLocaleString('en-IN')}
                     </div>
                     <div className="text-[10px] text-emerald-700 mt-0.5 font-medium">
-                      Compounded via {config.defensiveAssetType === 'gold_etf' ? 'Gold ETF' : config.defensiveAssetType === 'fixed_deposit' ? 'Fixed Deposit' : config.defensiveAssetType === 'cash_zero' ? 'Zero-Yield Cash' : 'Liquid Fund'} ({config.defensiveCashYieldPct ?? 6.5}% p.a.)
+                      {config.defensiveAssetType === 'gold_etf'
+                        ? 'Compounded via Gold ETF (Real GOLDBEES daily returns / ~12% p.a. historical CAGR)'
+                        : `Compounded via ${config.defensiveAssetType === 'fixed_deposit' ? 'Fixed Deposit' : config.defensiveAssetType === 'cash_zero' ? 'Zero-Yield Cash' : 'Liquid Fund'} (${config.defensiveCashYieldPct ?? 6.5}% p.a.)`}
                     </div>
                   </div>
 
@@ -2797,12 +2934,85 @@ export const BacktestSimulatorModal: React.FC<BacktestSimulatorModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-1.5 rounded-lg bg-slate-900 text-white font-semibold text-xs hover:bg-slate-800 transition-colors"
+            className="px-4 py-1.5 rounded-lg bg-slate-900 text-white font-semibold text-xs hover:bg-slate-800 transition-colors cursor-pointer"
           >
             Close Backtest
           </button>
         </div>
       </div>
+
+      {/* Modal: Save Strategy Profile */}
+      <SaveStrategyModal
+        isOpen={isSaveModalOpen}
+        onClose={() => setIsSaveModalOpen(false)}
+        config={config}
+        summary={summary}
+        onSaved={(saved) => {
+          setSavedStrategiesCount(getSavedStrategies().length);
+        }}
+        onSaveAndApply={(saved) => {
+          setTargetApplyStrategy(saved);
+          setIsApplyModalOpen(true);
+        }}
+      />
+
+      {/* Modal: Apply Strategy to Portfolio */}
+      <ApplyStrategyModal
+        isOpen={isApplyModalOpen}
+        onClose={() => setIsApplyModalOpen(false)}
+        strategyData={
+          targetApplyStrategy
+            ? {
+                name: targetApplyStrategy.name,
+                config: targetApplyStrategy.config,
+                cagrOrXirr: targetApplyStrategy.metrics.cagrOrXirr,
+                isXirr: targetApplyStrategy.metrics.isXirr,
+                maxDrawdown: targetApplyStrategy.metrics.maxDrawdown,
+                sharpeRatio: targetApplyStrategy.metrics.sharpeRatio,
+              }
+            : {
+                name: `Momentum ${config.portfolioSize} (${config.weightStrategy?.replace(/_/g, ' ') || 'ATR Parity'})`,
+                config: config,
+                cagrOrXirr:
+                  config.investmentMode === 'sip' || config.investmentMode === 'hybrid'
+                    ? (summary.strategyXirr ?? summary.strategyCagr)
+                    : summary.strategyCagr,
+                isXirr: config.investmentMode === 'sip' || config.investmentMode === 'hybrid',
+                maxDrawdown: summary.strategyMaxDrawdown,
+                sharpeRatio: summary.sharpeRatio,
+              }
+        }
+        onApply={(targetMode, newPortfolioName, newPortfolioCapital) => {
+          setIsApplyModalOpen(false);
+          const stratToApply =
+            targetApplyStrategy ||
+            saveStrategy({
+              name: `Momentum ${config.portfolioSize} (${config.weightStrategy?.replace(/_/g, ' ') || 'ATR Parity'})`,
+              config,
+              summary,
+            });
+
+          if (onApplyStrategyToPortfolio) {
+            onApplyStrategyToPortfolio(stratToApply, targetMode, newPortfolioName, newPortfolioCapital);
+          } else {
+            applyStrategyToPortfolio(stratToApply, targetMode, newPortfolioName, newPortfolioCapital);
+          }
+        }}
+      />
+
+      {/* Modal: Saved Strategies Library */}
+      <SavedStrategiesListModal
+        isOpen={isSavedListOpen}
+        onClose={() => setIsSavedListOpen(false)}
+        onLoadStrategy={(strat) => {
+          setConfig(strat.config);
+          handleRunBacktest(strat.config);
+        }}
+        onApplyStrategy={(strat) => {
+          setTargetApplyStrategy(strat);
+          setIsApplyModalOpen(true);
+        }}
+      />
     </div>
   );
 };

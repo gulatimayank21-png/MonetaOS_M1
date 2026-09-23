@@ -1,0 +1,36 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // Global helper functions
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    // Default deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Connection test document
+    match /test/connection {
+      allow read: if true;
+    }
+
+    // Portfolios collection
+    match /portfolios/{portfolioId} {
+      allow read: if isValidId(portfolioId) && (request.auth == null || request.auth != null);
+      allow create, update: if isValidId(portfolioId);
+      allow delete: if isValidId(portfolioId);
+
+      // Subcollection data for ledger & staging
+      match /data/{dataDocId} {
+        allow read, write: if isValidId(portfolioId) && isValidId(dataDocId);
+      }
+    }
+  }
+}

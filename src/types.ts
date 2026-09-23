@@ -372,3 +372,56 @@ export interface BacktestSummary {
   sampleTrades: BacktestTrade[];
 }
 
+export interface SavedStrategy {
+  id: string;
+  name: string;
+  description?: string;
+  createdAt: string; // ISO string
+  config: BacktestConfig;
+  metrics: {
+    cagrOrXirr: number;
+    isXirr: boolean;
+    benchmarkCagrOrXirr: number;
+    maxDrawdown: number;
+    benchmarkMaxDrawdown: number;
+    sharpeRatio: number;
+    sortinoRatio?: number;
+    winRate: number;
+    profitFactor: number;
+    totalTrades: number;
+    strategyMoic?: number;
+    investmentMode?: InvestmentMode;
+  };
+}
+
+export interface UserPortfolio {
+  id: string;
+  name: string;
+  isLive: boolean; // true for the primary Live Portfolio
+  createdAt: string;
+  updatedAt: string;
+  allocation: PortfolioAllocation;
+  appliedStrategyId?: string;
+  appliedStrategyName?: string;
+  strategyParams?: {
+    investmentMode?: InvestmentMode;
+    initialCapital?: number;
+    sipMonthlyAmount?: number;
+    sipDayOfMonth?: number;
+    sipAnnualStepUpPct?: number;
+    rebalanceCadence?: RebalanceCadence;
+    enforce52WHigh?: boolean;
+    maxDistance52WHighPct?: number;
+    retentionBufferRank?: number;
+    stopLossMode?: StopLossMode;
+    trailingRule?: TrailingStopRule;
+    defensiveAssetType?: DefensiveAssetOption;
+    defensiveCashYieldPct?: number;
+    circuitBreakers?: CircuitBreakersConfig;
+    macroFilter?: MacroRegimeFilter;
+    vixThreshold?: number;
+    weightStrategy?: BacktestWeightStrategy;
+  };
+  notes?: string;
+}
+

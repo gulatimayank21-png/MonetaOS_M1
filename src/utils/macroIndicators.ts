@@ -466,7 +466,7 @@ export function isMacroCircuitBreakerActive(
       else if (ind === '50_DMA') currentBreadthPct = timeline.breadthPctAbove50Dma[dateIdx];
       else if (ind === '200_DMA') currentBreadthPct = timeline.breadthPctAbove200Dma[dateIdx];
 
-      const threshold = circuitBreakers.marketBreadth.thresholdPct ?? 45;
+      const threshold = circuitBreakers.marketBreadth.thresholdPct ?? 40;
       if (currentBreadthPct < threshold) {
         triggeredRules.push(`Breadth (${currentBreadthPct.toFixed(0)}% > ${breadthIndLabel}) < ${threshold}%`);
       }

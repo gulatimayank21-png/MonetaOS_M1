@@ -7,17 +7,29 @@
 
 ## 2. Core Quantitative Logic
 
-### 2.1 Multi-Timeframe Super-Trend Filter
+### 2.1 Multi-Timeframe Super-Trend Filter & Strategy Blueprint
+- **Canonical Strategy Specification**:
+  - **Capital Ingestion**: Pure SIP at ₹25,000 / month with +10% annual step-up, ingested on the 1st of every month.
+  - **Portfolio Architecture**: 10 Target Slots, 25% single-stock max position cap, Rank-Decay Tiered weighting ($1/\text{Rank}^{0.65}$).
+  - **Retention Buffer**: Top 35 composite rank hysteresis to prevent unnecessary portfolio turnover and friction.
+  - **52W Proximity**: $\le 15\%$ from 52-Week High ($\text{CMP} \ge 85\%$ of 52W High).
+  - **Exit & Profit Policy**: No Stop Loss (0%), Profit Target: Let Run (Unconstrained super-compounders). Exits occur purely on momentum degradation (> Top 35) or macro circuit breaker activation.
+  - **Rebalance Cadence**: Every Week — Wednesday close / Thursday open.
+  - **Macro Circuit Breakers (Triple-Gate OR Logic)**:
+    1. Benchmark Trend: NIFTY 500 < 200 SMA (DMA).
+    2. Fear Gauge: India VIX > 30.
+    3. Market Breadth: Exit < 40% above 50 EMA, Re-entry confirmed at $\ge 40\%$.
+  - **Defensive Parking Vehicle**: GOLDBEES (Gold ETF) yielding historical safe-haven appreciation (~12% p.a. CAGR benchmark) during cash preservation regimes.
 - **Ranking Engine**: Computes exact percentile and numerical rankings across all 500 constituents across three discrete lookbacks:
-  - **1-Month Return ($R_{1M}$)**: Short-term momentum impulse.
-  - **3-Month Return ($R_{3M}$)**: Intermediate trend persistence.
-  - **1-Year Return ($R_{1Y}$)**: Macro secular trend strength.
-- **Percentile Thresholds**: Configurable at 10% (Default ★), 15%, 20%, 25%, 33%, or custom count (e.g. Top 50).
-- **52-Week High Proximity Thresholds**: User-selectable proximity tolerances: $\le 5\%$, $\le 8\%$, $\le 10\%$, $\le 12\%$, and $\le 15\%$.
-- **Retention Buffer (Rank Hysteresis)**: Selectable buffers: Top 10 (Strict), Top 15, Top 20, Top 25 (Default), Top 30, Top 35 (Optimal ★), Top 40 (Wide), and Top 50 (Relaxed).
+  - **1-Month Return ($R_{1M}$)**: Short-term breakout impulse (~21 trading days).
+  - **3-Month Return ($R_{3M}$)**: Intermediate institutional accumulation (~63 trading days).
+  - **1-Year Return ($R_{1Y}$)**: Macro secular trend strength (~252 trading days).
+- **Percentile Thresholds**: Configurable at 10%, 15%, 20%, 25% (Canonical Overlap ★), 33%, or custom count (e.g. Top 50).
+- **52-Week High Proximity Thresholds**: User-selectable proximity tolerances: $\le 5\%$, $\le 8\%$, $\le 10\%$, $\le 12\%$, and $\le 15\%$ (Default ★).
+- **Retention Buffer (Rank Hysteresis)**: Selectable buffers: Top 10, Top 15, Top 20, Top 25, Top 30, Top 35 (Canonical & Optimal ★), Top 40, and Top 50.
 - **Overlapping Winner Criterion**: A constituent qualifies if and only if:
   $$\text{Rank}_{1M} \le K \quad \land \quad \text{Rank}_{3M} \le K \quad \land \quad \text{Rank}_{1Y} \le K \quad \land \quad \left|\frac{\text{CMP} - 52\text{W High}}{52\text{W High}}\right| \le \text{ProximityThreshold}$$
-  where $K$ is the cutoff threshold (e.g., Top 10% = Rank $\le 50$).
+  where $K$ is the cutoff threshold (e.g., Top 25% = Rank $\le 125$ out of 500).
 
 ### 2.2 Sector Tailwind Identification
 A **Tailwind** denotes institutional sector-wide accumulation and leadership rather than single-stock anomalies.
@@ -33,14 +45,21 @@ $$\text{Score} = (0.20 \times \text{Percentile}_{1M}) + (0.35 \times \text{Perce
 ### 2.4 Multi-Factor Portfolio Sizing & ATR Volatility Weighting Models
 To overcome the naive limitations of equal weighting ($1/N$) and mitigate portfolio drawdowns during momentum exhaustion phases, the quant engine and backtest simulator support dynamic, volatility-adjusted position weighting strategies:
 
+#### Why ATR (Average True Range) is a Vital Factor:
+High-momentum breakouts often exhibit elevated historical volatility and sudden tail whipsaws. Incorporating 14-day ATR% ($\text{ATR}_{14} / \text{Close}$) normalizes the risk contribution across high-beta momentum runners and smooth secular compounders:
+- **Smooth Compounders** (low ATR%, high score) receive higher capital allocations due to steady trend persistence and minimal drawdown drag.
+- **Volatile Runners** (high ATR%, high score) receive calibrated position sizes to prevent idiosyncratic whipsaws from damaging portfolio NAV.
+
 #### Supported Strategies:
 1. **ATR-Adjusted Momentum Parity (Recommended ★)**:
    $$\text{RawWeight}_i = \frac{(\text{Score}_i / 100)^{1.5}}{\max(0.8\%, \text{ATR\%}_i)} \times \frac{1}{\sqrt{\text{Rank}_i}} \times \text{TailwindMultiplier}_i$$
    Balances raw momentum leadership with normalized volatility risk and sector tailwinds.
 2. **ATR Inverse Volatility (Pure Risk Parity)**:
    $$\text{RawWeight}_i = \frac{1}{\max(0.8\%, \text{ATR\%}_i)}$$
+   Equalizes the dollar risk contribution across all portfolio constituents.
 3. **Multi-Factor Conviction Weighted**:
    $$\text{RawWeight}_i = \left(\frac{\text{Score}_i}{100}\right)^2 \times \frac{1}{\sqrt{\text{Rank}_i}} \times \text{TailwindMultiplier}_i$$
+   where $\text{TailwindMultiplier}_i = 1.25$ (+25% boost) if in an active institutional Tailwind sector.
 4. **Composite Score Weighted ($S_i^3$)**: Sizes positions strictly by the cubic spread of normalized composite scores.
 5. **Rank-Decay Tiered ($1/\text{Rank}^{0.65}$)**:
    - **Formula**:
@@ -78,28 +97,77 @@ To protect portfolio equity during market crashes, bear markets, and volatile si
    - **Multi-Rule Conjunction**: The re-entry gate is an *additional* confirmation constraint, not a standalone trigger; re-entry only occurs when the re-entry breadth threshold is met **AND** all other active macro conditions (Benchmark MA, VIX, etc.) are fully clear.
 4. **20-Day Index Velocity Drop**: Catches rapid selloffs when Nifty 500 drops $> 6\%$ from its 20-day high.
 
+### 2.6.1 Real-Time Circuit Breaker Monitoring & UI Display Policy
+- **Persistent Macro Circuit Breaker Card**: A dedicated card is displayed **at all times** on both the primary dashboard and inside the Step 5 Portfolio Allocator. It displays:
+  1. **NIFTY 500 Level vs 200 SMA (DMA) & 200 EMA**:
+     - Explicitly displays **both** the live **N500 Index Level** (e.g. `22,840.55`) and the **200 SMA (DMA) Benchmark** (e.g. `23,019.67`), alongside the numerical point and percentage gap (`-179.12 pts / -0.78%`).
+     - Aligns with the strategy moving average indicator specification (`200_DMA` / 200 SMA vs `200_EMA`). When the strategy specifies DMA, 200 SMA is the primary gate, and the card provides unambiguous transparency with both figures so the investor can independently verify the breach status.
+     - Displays trend status (`FAILING (Below 200 SMA)` vs. `PASS (Above 200 SMA)`).
+  2. **India VIX Level vs Gate**: Current volatility reading vs. threshold gate (e.g. 11.39 vs. 30.0 limit), indicating Calm/Normal vs. Spike Alert.
+  3. **Market Breadth (% > 50 EMA)**:
+     - Calculated across the **entire 500-constituent Nifty 500 universe** (e.g. ~62.4% / ~312 of 500 constituents above 50 EMA), never on a filtered subset of momentum winners.
+     - Safeguarded with minimum universe size checks ($N \ge 100$) so filtered portfolio selections cannot artificially skew breadth to 100%.
+     - Evaluates against the exit threshold ($< 40\%$ or $< 45\%$), confirming **HEALTHY / CLEAR (PASS)** status when participation is robust.
+  4. **Macro Regime Indicator**: Live badge reflecting either "100% Equity Active (All Breakers Clear)" or "Defensive Cash Guard Active".
+- **Conditional Suppression of 'Stop Loss & Target' Card**:
+  - In institutional momentum strategies, positions are exited systematically on periodic rebalance dates when momentum ranks slip outside the retention buffer (e.g., Top 35 buffer hysteresis) rather than via arbitrary fixed prices.
+  - When a portfolio's policy defines Stop Loss and Target Gain as "Not Applicable" (`stopLossMode === 'none'` or `stopLossPct <= 0` and `targetGainPct <= 0`), the "Stop Loss & Target" card in the Portfolio Allocator is suppressed.
+  - In this state, the card grid cleanly reorganizes into 4 columns (Invested Outlay, Holdings & Tiers, Weight Spread, Circuit Breakers).
+  - Allocation table headers and cells cleanly display `N/A (Buffer)` and `N/A (Trend Run)` instead of artificial target figures.
+
+### 2.6.2 Portfolio Rebalancing Mandate & Exit Hysteresis Policy
+- **Systematic Scheduled Cadence**: Rebalancing is strictly executed according to the portfolio's defined periodic schedule (e.g., Monthly on the 1st Trading Day of the Month, Weekly on Wednesday Close, Fortnightly, or Quarterly), avoiding misleading 'dynamic' terminology.
+- **Retention Buffer Rank Hysteresis**: Existing positions are retained as long as they remain within the configured Retention Buffer Rank (e.g., Top 25 or Top 35 buffer). Positions are systematically exited on scheduled rebalance dates only when their relative momentum rank drops beyond the retention buffer rank, or when macro circuit breakers trigger defensive cash allocation. This eliminates turnover drag, execution slippage, and whipsaws.
+- **Portfolio Allocator Footer Display**: The Portfolio Allocator footer reflects this explicit mandate dynamically for the active portfolio, stating the scheduled cadence label, the retention buffer rank, and systematic exit conditions.
+
+### 2.6.3 Defensive Asset Allocation During Macro Circuit Breaker Lockouts
+- **Defensive Capital Preservation UI Mandate**: When a macro circuit breaker is triggered (e.g. NIFTY 500 < 200 SMA), the Portfolio Allocator modal (`PortfolioBuilderModal`) systematically locks out single-stock equity buying (0.0% single-stock exposure) and allocates 100% of the investor's total capital into the active portfolio's designated defensive asset (e.g., Gold ETF / GOLDBEES, Liquid ETF / LIQUIDBEES, Fixed Deposit, or Pure Cash).
+- **Execution Order Table in Defensive Regime**:
+  - The default view displays the **Active Execution Order Table** with the defensive instrument (e.g., GOLDBEES), live CMP, exact order units, total allocated INR, return/yield profile, and an "ACTIVE BUY ORDER" status badge.
+  - The Capital & Conviction Strategy Cards adapt to reflect: Defensive Outlay (100% in Defensive Asset), Safe Haven Holdings (units & CMP), Single-Stock Exposure (0.0% Equity / Drawdown Shield Active), and the Circuit Breakers status card.
+- **Standby Equity Watchlist View**:
+  - Investors can toggle to the "Standby Equity Watchlist" mode to preview the momentum stocks queued for re-entry once the benchmark recovers above the 200 SMA.
+  - A prominent notification banner alerts the investor that the momentum stocks are currently on standby and single-stock buys must not be executed while the breaker is active.
+- **Defensive Asset Selector**:
+  - A quick asset switcher in the defensive regime banner allows the user to switch the defensive vehicle directly in the portfolio modal between Gold ETF (GOLDBEES), Liquid ETF (LIQUIDBEES), Fixed Deposit, or Pure Cash.
+- **Order Basket & CSV Generation**:
+  - "Copy Order Text" and "Download Allocation CSV" dynamically adjust: copying the defensive order details (e.g., BUY GOLDBEES, units, limit price) and downloading a dedicated defensive allocation CSV with 100% weight assigned to the defensive asset.
+- **Footer Rebalancing Mandate**:
+  - The footer dynamically highlights the triggered circuit breaker and reinforces that 100% of capital is directed into the defensive safe haven until benchmark recovery.
+- **Component Lifecycle & Hook Architecture**:
+  - All state hooks (`useState`), circuit breaker evaluations (`useMacroCircuitBreakers`), and quote subscription effects (`useEffect`) in `PortfolioBuilderModal` are declared unconditionally at the top of the component with lazy state initializers, ensuring strict adherence to the React Rules of Hooks. The visibility guard (`if (!isOpen) return null;`) is evaluated immediately before JSX DOM rendering to guarantee identical hook call counts across open and closed states.
+
 ### 2.7 Idle Cash & Defensive Asset Deployment (Yield During Cash Phases & Opportunity Cost Offset)
-To eliminate cash drag during macro circuit breaker lockouts (100% Cash) or open portfolio slots, the backtest simulator models realistic yield accretion on idle capital:
+To eliminate cash drag during macro circuit breaker lockouts (100% Cash) or open portfolio slots, the backtest simulator models realistic yield accretion and real asset price progression on idle capital:
 - **Asset Class Options**:
-  1. **Liquid Funds / Arbitrage Mutual Funds**: Default at 6.5% p.a. (Overnight/Liquidcase/LIQUIDBEES).
-  2. **Fixed Deposits (FD)**: Benchmark at 7.5% p.a. (1-Year Senior Debt / Bank Term Deposit).
-  3. **Domestic Gold ETF**: Historical rate at 12.0% p.a. (GOLDBEES / Sovereign Gold Bonds).
-  4. **Pure Idle Cash**: 0.0% p.a. (Trading ledger baseline).
+  1. **Liquid Funds / Arbitrage Mutual Funds (LIQUIDBEES)**: Real daily historical returns and dividend yield from LIQUIDBEES / money market instruments with exact dates overlap (~6.5% p.a. baseline compounding).
+  2. **Fixed Deposits (FD)**: Benchmark at 6.5% p.a. fixed rate (1-Year Bank Term Deposit / High-grade senior corporate debt).
+  3. **Domestic Gold ETF (GOLDBEES)**: Actual historical daily OHLCV market prices and NAV progression from GOLDBEES with exact date-by-date overlap during cash preservation phases (with historical annual TRI fallback for pre-ETF dates / ~12% p.a. long-term INR CAGR benchmark). In UI strategy receipts, this is formatted as `Gold ETF (GOLDBEES) (Real NAV / ~12% p.a. Hist. CAGR)` rather than a fixed yield to accurately reflect capital market price action.
+  4. **Pure Idle Cash**: 0.0% p.a. (Trading ledger baseline for measuring unhedged cash drag).
   5. **Custom Yield Rate**: Configurable between 0% and 30% p.a.
-- **Daily Compounding Yield Mechanics**:
-  $$\text{DailyYield}_t = \text{Cash}_t \times \left( (1 + \text{AnnualRate})^{1/252} - 1 \right)$$
+- **Daily Compounding & Market Return Mechanics**:
+  - **Gold ETF**:
+    $$\text{DailyReturn}_t = \frac{\text{GOLDBEES}_t - \text{GOLDBEES}_{t-1}}{\text{GOLDBEES}_{t-1}}$$
+    $$\text{DailyYield}_t = \text{Cash}_t \times \text{DailyReturn}_t$$
+  - **Liquid Funds / Fixed Deposit / Custom Rate**:
+    $$\text{DailyYield}_t = \text{Cash}_t \times \left( (1 + \text{AnnualRate})^{1/252} - 1 \right)$$
 - **Visual Asset & Cash Exposure Analysis**:
   - Dedicated stacked area chart tab: **"Cash & Asset Exposure (Equity vs Cash %)"** tracking daily active equity allocation vs. defensive cash buffer.
-  - Tracks total days in defensive cash, percentage of timeline in 100% cash, average cash exposure percentage, and cumulative defensive interest generated.
+  - Tracks total days in defensive cash, percentage of timeline in 100% cash, average cash exposure percentage, and cumulative defensive interest/capital gains generated.
 
 ---
 
 ## 3. Data Pipeline & Nightly Synchronization
 
-### 3.1 Database Baseline Release v2.1.0 & Client Bootstrap
-- **Target Baseline Release**: `v2.1.0` (`nifty500_historical.db.zip`).
-- **Cache Invalidation & Storage Upgrade**: Evaluates `moneta_db_version` and legacy `moneta_db_release_tag`. If not equal to `v2.1.0`, local IndexedDB / OPFS storage is automatically cleared and re-seeded from the release ZIP asset.
+### 3.1 Proactive Database Version Discovery & Automatic Client Bootstrap
+- **Target Baseline Release**: Automatically discovers the latest release tag (e.g. `v2.1.0`) directly on initial app startup via `/api/database/latest-release-info` and GitHub Releases API.
+- **Proactive Version Check on Startup**:
+  - Whenever the application loads (on mobile or desktop), `useHistoricalDataSync` queries the remote release metadata before completing warmup.
+  - If the locally cached SQLite DB version in IndexedDB does not match the latest remote release tag, the app automatically triggers a background download and decompression of the new database archive.
+  - After downloading and mounting the latest SQLite base archive, the worker automatically pulls subsequent EOD deltas (`/api/database/latest_deltas.json`) and upserts new candles into `stock_daily` and `macro_daily`.
+- **Cache Invalidation & Storage Upgrade**: Evaluates `moneta_db_version` and IndexedDB version tags. If outdated, local storage is purged and cleanly re-seeded.
 - **Decompression Engine**: Uses high-performance WebAssembly/JavaScript decompressor `fflate` (`unzipSync`) inside the Web Worker to extract `nifty500_historical.db` before mounting into the SQLite WASM instance.
+- **One-Click Recompute Pipeline (`recomputeLatestDB`)**: Users can trigger the "Recompute on Latest DB" button in the `DataFreshnessBar` or header at any time to verify release parity, fetch pending EOD deltas, recalculate multi-timeframe universe momentum rankings, and refresh live market CMPs in a single unified flow.
 
 ### 3.2 Macro Daily Ingestion (`macro_daily`)
 - **Schema**:
@@ -127,10 +195,212 @@ To eliminate cash drag during macro circuit breaker lockouts (100% Cash) or open
 - **`StockTable.tsx`**: High-density interactive universe view with multi-timeframe sorting, visual momentum badges, 52W proximity indicators, and Sector Tailwind tags.
 - **`QuantFilters.tsx`**: Filter controls for percentile thresholds, absolute counts, 52W high proximity tolerance, and sector isolation.
 - **`MetricCards.tsx`**: Top-level quant statistics summarizing overlapping count, average returns across timeframes, and dominant sector tailwind.
-- **`BacktestSimulatorModal.tsx`**: Multi-year historical simulation engine calculating CAGR, XIRR, MOIC, Sharpe ratio, Max Drawdown, monthly returns heatmap, live Web Worker simulation execution, and trade transaction logs with clean real-data controls.
-- **`PortfolioBuilderModal.tsx`**: Equal-weight / risk-parity portfolio constructor with rebalancing rules and export capabilities.
+- **`BacktestSimulatorModal.tsx`**: Multi-year historical simulation engine calculating CAGR, Sharpe ratio, Max Drawdown, monthly returns heatmap, live Web Worker simulation execution, and trade transaction logs with clean real-data controls, as well as direct Save Strategy and Apply to Portfolio actions.
+- **`PortfolioBuilderModal.tsx`**: Equal-weight / risk-parity portfolio constructor with multi-portfolio switching, custom portfolio creation, saved strategy loading, applied strategy badge inspection, rebalancing rules, and order basket / CSV export capabilities.
+- **`SaveStrategyModal.tsx`**: Modal dialog allowing users to save backtested configurations with custom names, notes, and automatically captured performance metrics.
+- **`ApplyStrategyModal.tsx`**: Deployment modal enabling users to apply any saved strategy to either their Live Portfolio or a newly provisioned custom portfolio with custom initial capital.
+- **`SavedStrategiesListModal.tsx`**: Comprehensive strategy library modal with sorting, deletion, one-click load back into the Backtester, and one-click deployment into the Portfolio Allocator.
 
 ---
 
-## 5. Maintenance Protocol
+## 5. Strategy Persistence & Portfolio Deployment Architecture
+
+### 5.1 Storage Layer & Data Schemas
+Strategy and portfolio states are persisted client-side using validated localStorage schemas:
+- **Storage Keys**:
+  - `moneta_saved_strategies_v1`: Array of `SavedStrategy` objects.
+  - `moneta_user_portfolios_v1`: Array of `UserPortfolio` objects.
+  - `moneta_active_portfolio_id_v1`: ID of the currently selected portfolio (defaults to `'default_live'`).
+
+### 5.2 `SavedStrategy` Interface
+```typescript
+interface SavedStrategy {
+  id: string;
+  name: string;
+  description?: string;
+  createdAt: string;
+  updatedAt: string;
+  config: BacktestConfig;
+  metrics: {
+    cagrOrXirr: number;
+    isXirr: boolean;
+    maxDrawdown: number;
+    sharpeRatio: number;
+    winRatePct: number;
+    calmarRatio?: number;
+    totalTrades?: number;
+  };
+}
+```
+
+### 5.3 `UserPortfolio` Interface & Strategy Bridge
+```typescript
+interface UserPortfolio {
+  id: string;
+  name: string;
+  isLive: boolean; // 'default_live' cannot be deleted
+  createdAt: string;
+  updatedAt: string;
+  appliedStrategyId?: string;
+  appliedStrategyName?: string;
+  allocation: PortfolioAllocation;
+  strategyParams?: {
+    investmentMode?: InvestmentMode; // 'lumpsum' | 'sip' | 'hybrid'
+    initialCapital?: number;
+    sipMonthlyAmount?: number;
+    sipDayOfMonth?: number;
+    sipAnnualStepUpPct?: number;
+    rebalanceCadence?: RebalanceCadence; // 'first_day_monthly' | 'last_day_monthly' | 'weekly_wednesday'
+    enforce52WHigh?: boolean;
+    maxDistance52WHighPct?: number;
+    retentionBufferRank?: number;
+    stopLossMode?: StopLossMode;
+    trailingRule?: string;
+    defensiveAssetType?: DefensiveAssetType;
+    defensiveCashYieldPct?: number;
+    circuitBreakers?: CircuitBreakerConfig;
+    weightStrategy?: BacktestWeightStrategy;
+  };
+  notes?: string;
+}
+```
+
+### 5.4 Macro Circuit Breakers & Market Breadth Rules
+- **Multi-Factor Trigger Logic**: Configurable as `OR` (exit if any breaker triggers) or `AND` (exit only if all configured breakers trigger simultaneously).
+- **Constituent Rules**:
+  1. **Benchmark Trend**: NIFTY 500 Close $< 200$ EMA or DMA.
+  2. **Macro Volatility**: India VIX $> 30$ (or custom threshold).
+  3. **Market Breadth Health**: Percentage of universe stocks above their 50-day EMA:
+     - **Exit Trigger**: Triggers defensive cash transition when breadth $< 40\%$ (configurable threshold).
+     - **Re-entry Criterion**: Liquidates defensive cash and re-enters equities only when breadth recovers to $\ge 40\%$.
+- **Defensive Parking**: Liquidates equities to 100% defensive cash yielding institutional overnight / liquid fund returns (e.g., 6.5% p.a.) until recovery conditions are met.
+
+### 5.5 Zero-Dropped-Field Strategy Lifecycle & Auditable Receipts
+To eliminate any ambiguity and ensure 100% confidence for real capital deployment, the system maintains strict parameter symmetry across the entire lifecycle:
+1. **Save Strategy Modal ("Verified Configuration Receipt")**:
+   - Displays an itemized checklist of all active choices before persistence:
+     - Inflow Mode: Explicitly flags SIP (amount, date, step-up), Lumpsum, or Hybrid.
+     - Review Cadence: Explicitly flags Weekly (Wednesdays) vs. Monthly (1st or Last day).
+     - 52-Week High Proximity: Explicitly shows enforced tolerance (e.g. $\le 15\%$) or Disabled.
+     - Circuit Breakers: Granularly lists each active trigger condition (N500 $< 200$ EMA, VIX $> 30$, Market Breadth $< 40\%$) and the re-entry threshold ($\ge 40\%$).
+     - Position Sizing & Retention Buffer: Number of stocks, stop-loss mode, trailing rules, and buffer cutoffs.
+2. **Apply Strategy Modal ("Parameters Being Deployed")**:
+   - Presents a pre-flight deployment receipt verifying that zero fields are omitted when binding to Live or creating a new portfolio.
+3. **Saved Strategy Library Modal ("Full Recipe Drawer")**:
+   - Each card displays structured badges (SIP amount, weekly/monthly cadence, 52W proximity, and circuit breaker logic) with an expandable recipe drawer for deep verification.
+4. **Portfolio Allocator ("Active Strategy Profile")**:
+   - Persistent banner displaying active badges for Inflow Mode, Review Schedule, 52W Filter, and Circuit Breaker logic with an interactive "Audit Recipe" drawer and one-click strategy switching.
+
+---
+
+## 6. Moneta OS Two-View Architecture & Manual Rebalance Reconciliation
+
+### 6.1 Platform Philosophy: Non-Broker-Integrated Quant Workflow
+Moneta OS is architected specifically for retail and family-office quantitative traders operating in non-broker-integrated regimes. Recommendations and signals are generated 100% programmatically via quantitative momentum algorithms, but order execution is reconciled manually to maintain complete human auditability, avoid unauthorized exchange API access, and accommodate Indian depository participant (DP) mechanics:
+
+1. **View 1: Portfolio Ledger & Holdings Management**:
+   - **Institutional Top Metrics Bar**:
+     - Total Portfolio Value: Holdings market value + available cash buffer.
+     - Net Invested Capital: Cumulative cash deposited minus withdrawals.
+     - Unrealized P/L: Absolute ₹ amount and percentage return across active holdings.
+     - Realized P/L: Lifetime realized gains/losses from completed trade exits.
+     - Idle Cash Reserve: Capital available for deployment (including funds parked in overnight liquid / gold instruments).
+   - **Cash Reserve Management & Pure SIP Capital Customization**:
+     - Default starting capital reset to ₹0 for Pure SIP portfolios, preventing false initial lump-sum distortions in Net Invested and Idle Cash calculations.
+     - **Capital Customization & Adjustment Modal (`CapitalCustomizationModal`)**: Allows users to set their exact starting capital / cash reserve, deposit monthly SIP tranches (with quick presets ₹25K, ₹50K, ₹1L), or log capital withdrawals with immediate recalculation of Net Invested and Idle Cash metrics.
+     - **Clean Slate Wipe & Custom Reset**: Allows full wipe of false/dummy transactions and sets the starting available cash to user preference (defaulting to ₹0 for Pure SIP).
+   - **Interactive Active Holdings Grid & Multi-Lot Management**:
+     - Real-time columns: Ticker & Name, Asset Class (EQUITY vs. DEFENSIVE_ASSET), Buy Date, Shares, Avg Buy Price (₹), Current CMP (₹), Current Market Value (₹), Net P/L (₹ and %), Portfolio Allocation Weight (%), Trailing Peak High, and Days Held.
+     - Inline edit triggers for rapid quantity and buy price adjustments post-fill.
+     - **Lot-Level Breakdown Drawer**: Expandable drawer per holding to review every purchase lot (e.g. 2 shares at ₹13,000, 2 shares at ₹12,000, 3 shares at ₹12,800) with lot date, cost basis, current market value, unrealized P&L per lot, and blended average recalculation.
+     - **Add Lot / Position Dialog & Ticker Auto-Suggestion Engine (`TickerAutocompleteInput`)**:
+       - Multi-source combobox auto-suggesting candidates across:
+         1. **Nifty 500 Constituents**: All 500 NSE index stocks with live CMP, sector, and cap category.
+         2. **Active Portfolio Holdings**: Current positions with shares held badge.
+         3. **Safe Haven & Liquid ETFs**: `GOLDBEES` and `LIQUIDBEES`.
+       - High-speed substring search matching both Ticker and Company Name with keyboard navigation (↑/↓, Enter, Tab, Esc).
+       - One-click auto-fill for ticker, company name, asset class, and live CMP fill price.
+     - Sell / Partial Exit dialog: Log full or partial position liquidations with FIFO lot depletion, realized gain calculation, and automatic return of capital to Idle Cash.
+   - **Full Chronological Tradebook & Audit Trail Tab**:
+     - Complete transaction history recording every Buy (Initial & Add Lots), Sell / Trim, Cash Deposit, and Cash Withdrawal.
+     - Filterable by transaction type (BUY, SELL, DEPOSIT, WITHDRAWAL) and ticker symbol.
+     - Downloadable **Tradebook CSV** export for tax reporting, broker reconciliation, and offline audit.
+   - **Realized Gains / Closed Trades Ledger (Collapsible Drawer & Sub-Tab)**:
+     - Permanent historical audit of all closed trades with exit date, holding period in days, realized gain (₹ and %), and exit reason (Manual Exit, Rebalance Signal, Defensive Cut).
+   - **Ledger JSON State Backup & Restore**:
+     - Export full portfolio state (holdings, lots, closed trades, idle cash, deposits) as formatted JSON for disaster recovery or cross-device transfer.
+     - Full JSON validation and restore engine.
+
+2. **View 2: Strategy Cockpit & Wednesday Rebalance Workflow**:
+   - **Real-Time Macro Telemetry HUD**: Live market regime monitoring using `useMacroCircuitBreakers`:
+     - **Benchmark Trend**: Nifty 500 Level vs 200 SMA (DMA) (`N500 < 200 SMA`).
+     - **Fear Gauge**: India VIX vs Gate (`VIX > 30`).
+     - **Market Breadth Health**: Percentage of constituents in the entire 500-stock universe trading above their 50-day EMA (`Exit < 40%`, `Re-entry confirmation >= 40%`). Evaluated across the full 500-stock universe (never on a filtered subset) with minimum universe checks ($N \ge 100$).
+   - **Strategy Architecture Matrix & Context-Aware Rebalancing Engine**:
+     - Visualizes the 4 immutable pillars:
+       1. Universe & Trend Invariance (Nifty 500, 1M ∩ 3M ∩ 1Y Super-Trend, 52W Proximity $\le 15\%$).
+       2. Pure Systematic SIP & Weekly Wednesday Cadence (₹25,000/mo on 1st with +10% annual step-up; Wednesday mid-week rebalance).
+       3. Rank-Decay Tiered Sizing ($W_i = 1 / \text{Rank}^{0.65}$, 10 slots, 25% single stock cap, Top 35 rank retention buffer).
+       4. Idle Cash & Defensive Parking (GOLDBEES yield generation during defensive regimes).
+     - **Contextual Recommendation Engine & Dynamic Mode Specialization**:
+        - **Defensive Capital Preservation Regime (Macro Circuit Breaker Active / Red - Single Row GOLDBEES Default)**: If any macro gate is breached (Nifty 500 < 200 SMA, India VIX > 30, or Market Breadth < 40%), single-stock equity buying is strictly locked out (0% single-stock exposure). By default, the Rebalance Staging Grid displays **strictly a single row** for `GOLDBEES` (Gold ETF) with a dedicated `PARK TO GOLDBEES` signal consuming 100% of the active capital (e.g. ₹25,000 starter/SIP capital) to protect principal. Users can optionally click "Simulate Stock Allocation" to preview hypothetical stock distributions without affecting the defensive safe-haven execution default.
+       - **Mode 1: Starter Portfolio Setup (0 Holdings / ₹0 Portfolio - Bull Regime)**: When portfolio valuation is ₹0 (fresh start) and macro gates are clear, the system evaluates the universe and computes optimal starter entry recommendations across the Top 10 momentum leaders weighted by Rank-Decay sizing ($W_i = 1 / \text{Rank}^{0.65}$) for a starter capital tranche (e.g. ₹25,000 or custom starting capital).
+       - **Mode 2: 1st Wednesday Monthly Rebalance + SIP Ingestion (+₹25,000 - Bull Regime)**: On the first Wednesday of each month when macro gates are clear, the system audits existing holdings against the Top 35 Retention Buffer while systematically allocating the fresh ₹25,000 monthly SIP tranche into the highest-ranked momentum leaders.
+       - **Mode 3: Regular Weekly Wednesday Rebalance (Bull Regime)**: Audits active holdings against the Top 35 Retention Buffer, signals full exits for breached positions (> Top 35), trims positions exceeding the 25% single-stock cap, scales up qualifying leaders, and buys unheld Top 10 entrants.
+     - **Capital & SIP Ingestion Quick Adjuster Toolbar**:
+       - Quick preset chips (₹25k, ₹50k, ₹100k) and custom numerical input for immediate real-time reallocation.
+       - Toggle switch for "Include 1st Wednesday Monthly SIP (+₹25,000)" allowing users to simulate or execute SIP capital deployment on-demand.
+       - "Recalculate Suggestions" action for on-demand re-evaluation against latest market quotes.
+   - **Wednesday Rebalance Staging Grid & Scheduled UI Lifecycle**:
+     - **Time-Gated Scheduled View (Default)**: Since fresh purchases are logged and tracked in the Portfolio Ledger, rebalancing suggestions are gated to the upcoming Wednesday evaluation window by default. The UI displays the countdown to the coming Wednesday, active portfolio equity, and a clear notification that rebalancing suggestions will systematically populate on Wednesday.
+     - **Automated Test Data Purge**: `loadStagingOrders()` automatically detects and purges legacy mock staging data on startup to prevent stale mock recommendations from cluttering user portfolios.
+     - **Early Rebalance Preview Trigger**: Provides an explicit "Run Early Rebalance Preview" action allowing users to calculate and stage real-time recommendations on-demand ahead of Wednesday.
+     - **Clear Staging Queue**: Allows one-click resetting back to the clean Wednesday scheduled state (`clearStagingOrders()`).
+     - **Execution Failure & Circuit Handling**: If an order fails due to *Upper Circuit Hit* (cannot buy), *Lower Circuit Hit* (cannot sell), *Insufficient Cash*, or *Manual Override*, the order is tagged with the failure reason and segregated into the persistent **Pending / Retry Queue**.
+     - **Multi-Day Retry Queue ("Retry Today")**: Incomplete and circuit-locked orders persist in localStorage across days. On subsequent trading days (Thursday, Friday, Monday, Tuesday), the user can retry and fill lifted circuit orders or newly funded orders immediately without waiting for the next Wednesday cycle.
+     - **Completed / Filled Orders Segregation & Deletion Controls**: Once committed, filled orders move down into the dedicated "Completed" tab / section with execution timestamps. Users can selectively dismiss single executed orders or execute bulk "Clear Completed" / "Delete All Cycle Orders" to purge test executions while preserving underlying ledger holdings.
+     - **Dynamic Cash Rebalance Preview**: Live calculation of Cash Released (Sells), Cash Required (Buys), Net Cash Flow Impact, and Residual Routed to GOLDBEES.
+     - **Audit Trail Persistence & Test Data Purging**: Staging queue state is stored in `moneta_staging_rebalance_orders_v1` with timestamps (`createdAt`, `executedAt`). Automated checks detect and purge legacy mock/test batches, leaving the workspace in the clean scheduled Wednesday state until actual signals are computed.
+     - **Clean Slate Architecture & Zero Hardcoded Defaults**: The Portfolio Ledger and Tradebook start as a clean, unpolluted canvas (0 default holdings, 0 default closed trades, and ₹0 default cash unless funded). All hardcoded mock/test entries and automatic restoration rules (such as default Lenskart/Laurus Labs allocations) have been completely removed. Deleting positions or clearing the ledger reliably resets the portfolio valuation to ₹0 without unwanted re-seeding upon reload.
+     - **Granular Lot-Level Fill Price & Quantity Editing**: Users can edit fill prices, purchased quantities, acquisition dates, ticker names, and sectors via the dedicated `EditPositionModal` and the `HoldingsLotDrawer`. Changes automatically recompute the position's volume-weighted blended average cost basis ($(\sum Q_i P_i) / \sum Q_i$), unrealized P&L, and portfolio metrics in real-time.
+     - **In-App Deletion Confirmation Safeguards**: Dedicated modal interfaces (`DeleteConfirmModal`, portfolio removal modals, and staging queue clear confirmations) provide consistent, safe interaction flows across web and iframe environments.
+
+3. **Cloud Firestore Multi-Portfolio & Cross-Device Persistence Architecture**:
+   - **Multi-Portfolio Entity Model**:
+     - Distinct account models (`PortfolioMeta`) with `id`, `name`, `ownerName`, `initialCapital`, `monthlySipAmount`, `benchmark`, `createdAt`, `updatedAt`, and notes.
+     - Supports isolated ledgers for family members (e.g., *Primary (Mayank)*, *Spouse Wealth Corpus*, *Parents Corpus*, *Family HUF Account*).
+   - **Cloud Sync & Zero-Latency Local Cache**:
+     - Real-time bidirectional synchronization with Firebase Cloud Firestore (`/portfolios/{portfolioId}`, `/portfolios/{portfolioId}/data/ledger`, `/portfolios/{portfolioId}/data/staging`).
+     - Zero-latency optimistic UI updates with automatic offline local storage fallback.
+     - Live Cloud Sync telemetry pill in the header showing connection state (`Cloud Live`, `Syncing...`, `Local Cache`).
+   - **Portfolio Switcher & Account Management in Tools Menu**:
+     - Embedded cleanly inside the top of the **Tools** dropdown menu, keeping the main header navigation tabs (`Portfolio Ledger`, `Strategy Cockpit`, `Momentum Universe`) 100% unobstructed across all screen sizes and full-screen modes.
+     - Retired redundant legacy top-right portfolio popup button; the **Portfolio Ledger** serves as the canonical real-time multi-lot ledger in tandem with the **Strategy Cockpit** and **Momentum Universe**.
+     - Live active capital & net worth summaries with real-time Cloud Sync status (`Cloud Live`, `Syncing...`, `Local Cache`).
+     - One-click "+ Create New Portfolio" modal with customizable starting capital, monthly SIP targets, and benchmark indices.
+     - In-app portfolio metadata editing (rename, adjust capital) and deletion safeguards.
+
+---
+
+## 6. Automated Test Suite & Pre-Publish Verification Pipeline
+
+MonetaOS enforces institutional-grade test automation before any build, publish, or release cycle. The test suite covers 100% of trading actions, portfolio accounting mechanics, strategy matrix quantitative formulations, and failure fallbacks:
+
+1. **Trading Action Test Coverage (`/tests/tradingActionsAndStrategyMatrix.test.ts`)**:
+   - **Buying New Stocks**: Validates holding creation, initial lot tracking, available cash decrement, and cumulative deployed capital updates.
+   - **Adding More Shares / Additional Lots**: Validates multi-lot management, strict blended average cost basis recalculation ($(\sum Q_i P_i) / \sum Q_i$), and cash adjustments.
+   - **Selling Few Shares (Partial Trim via Strict FIFO)**: Validates lot depletion from oldest to newest lot, remaining lot quantity/cost updates, realized P&L and % gain calculations, and cash proceeds credit to available cash.
+   - **Selling All Shares of a Stock (Full Exit)**: Validates complete removal from active holdings, generation of permanent closed trade records with realized gain, holding days calculation, and cash settlement.
+   - **Liquidating Complete Portfolio**: Validates batch liquidation of all active equity and defensive holdings, resulting in 0 active positions, 100% cash conversion, and full audit trail preservation.
+   - **Accepting All Cockpit Recommendations**: Validates Wednesday rebalance batch execution reconciling sells, trims, new buys, and GOLDBEES parking.
+   - **Partially Committing Cockpit Changes**: Validates selective execution where only user-selected orders are filled while circuit-locked and unselected orders remain in the retry queue.
+   - **Strategy Matrix & Quantitative Rules**: Validates Rank-Decay Tiered Sizing formula ($W_i = 1 / \text{Rank}^{0.65}$), single stock cap $\le 25\%$, 3-timeframe breakout filter, 52W proximity $\le 15\%$, tradebook CSV generation, and JSON backup validation.
+
+2. **Pre-Publish Automated Pipeline**:
+   - Configured in `package.json` under `"build"`: `npm run test && vite build && esbuild ...`.
+   - At publish / build time, the entire test suite across all 8 test modules is automatically executed. If any test fails, the build immediately aborts, preventing deployment regressions.
+
+---
+
+## 7. Maintenance Protocol
 Whenever modifications are made to quantitative rules, data structures, filter mechanics, or architectural components, **this document must be updated in sync** to preserve complete architectural alignment.

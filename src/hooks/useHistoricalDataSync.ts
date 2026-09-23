@@ -40,9 +40,12 @@ export interface UseHistoricalDataSyncReturn {
   deltaSync: DeltaSyncResult | null;
   hasCachedData: boolean;
   latestComputedMetrics: ComputedStockMetric[] | null;
-  startWarmup: (forceDownload?: boolean) => void;
+  latestReleaseVersion: string;
+  isCheckingRelease: boolean;
+  startWarmup: (forceDownload?: boolean, customVersion?: string, customDownloadUrl?: string) => void;
   syncDeltas: () => Promise<DeltaSyncResult>;
   computeLatestUniverse: () => Promise<{ metrics: ComputedStockMetric[]; maxDate: string; totalComputed: number }>;
+  recomputeLatestDB: (forceRedownload?: boolean) => Promise<any>;
   runQuery: <T = any>(sql: string, params?: any[]) => Promise<T[]>;
   runRealBacktest: (config: BacktestConfig) => Promise<{ summary: BacktestSummary; executionTimeMs: number }>;
   checkCache: () => void;
@@ -51,12 +54,14 @@ export interface UseHistoricalDataSyncReturn {
 export function useHistoricalDataSync(): UseHistoricalDataSyncReturn {
   const [status, setStatus] = useState<SyncStatus>('checking');
   const [progress, setProgress] = useState<number>(0);
-  const [progressMessage, setProgressMessage] = useState<string>('Initializing SQLite engine...');
+  const [progressMessage, setProgressMessage] = useState<string>('Checking for latest database version...');
   const [error, setError] = useState<string | null>(null);
   const [dbStats, setDbStats] = useState<DbStatusData | null>(null);
   const [deltaSync, setDeltaSync] = useState<DeltaSyncResult | null>(null);
   const [hasCachedData, setHasCachedData] = useState<boolean>(false);
   const [latestComputedMetrics, setLatestComputedMetrics] = useState<ComputedStockMetric[] | null>(null);
+  const [latestReleaseVersion, setLatestReleaseVersion] = useState<string>(APP_DB_VERSION);
+  const [isCheckingRelease, setIsCheckingRelease] = useState<boolean>(false);
 
   const workerRef = useRef<Worker | null>(null);
   const pendingRequestsRef = useRef<
@@ -89,6 +94,59 @@ export function useHistoricalDataSync(): UseHistoricalDataSyncReturn {
     []
   );
 
+  // Helper to discover latest release metadata from server or GitHub
+  const fetchLatestReleaseMetadata = useCallback(async (): Promise<{
+    version: string;
+    downloadUrl: string;
+    assetName?: string;
+  }> => {
+    try {
+      const res = await fetch('/api/database/latest-release-info', {
+        headers: { Accept: 'application/json' },
+      });
+      if (res.ok) {
+        const json = await res.json();
+        if (json.success && json.version && json.downloadUrl) {
+          return {
+            version: json.version,
+            downloadUrl: json.downloadUrl,
+            assetName: json.assetName,
+          };
+        }
+      }
+    } catch (err) {
+      console.warn('[Release Check] Local API check failed, trying direct:', err);
+    }
+
+    try {
+      const ghRes = await fetch(
+        'https://api.github.com/repos/gulatimayank21-png/MonetaOS/releases/latest',
+        { headers: { Accept: 'application/vnd.github.v3+json, application/json' } }
+      );
+      if (ghRes.ok) {
+        const data = await ghRes.json();
+        const tagName = data.tag_name;
+        const assets = Array.isArray(data.assets) ? data.assets : [];
+        const targetAsset =
+          assets.find((a: any) => /nifty.*\.zip$/i.test(a.name)) ||
+          assets.find((a: any) => /\.(db|zip|sqlite)$/i.test(a.name));
+        if (targetAsset?.browser_download_url) {
+          return {
+            version: tagName || APP_DB_VERSION,
+            downloadUrl: targetAsset.browser_download_url,
+            assetName: targetAsset.name,
+          };
+        }
+      }
+    } catch (_) {}
+
+    return {
+      version: APP_DB_VERSION,
+      downloadUrl: DB_DOWNLOAD_URL,
+      assetName: DB_FILENAME,
+    };
+  }, []);
+
   // Initialize Worker & setup event dispatching
   useEffect(() => {
     let worker: Worker;
@@ -105,7 +163,7 @@ export function useHistoricalDataSync(): UseHistoricalDataSyncReturn {
       return;
     }
 
-    const handleMessage = (event: MessageEvent<WorkerResponse>) => {
+    const handleMessage = async (event: MessageEvent<WorkerResponse>) => {
       const response = event.data;
       if (!response || !response.id) return;
 
@@ -130,42 +188,61 @@ export function useHistoricalDataSync(): UseHistoricalDataSyncReturn {
 
         case 'CHECK_CACHE_RESULT': {
           const res = response as CheckCacheResponse & { isTargetVersion?: boolean };
+          setIsCheckingRelease(true);
+
+          let targetRelease = {
+            version: APP_DB_VERSION,
+            downloadUrl: DB_DOWNLOAD_URL,
+          };
+
+          try {
+            targetRelease = await fetchLatestReleaseMetadata();
+            setLatestReleaseVersion(targetRelease.version);
+          } catch (e) {
+            console.warn('Could not query remote release metadata:', e);
+          } finally {
+            setIsCheckingRelease(false);
+          }
+
+          const targetVersion = targetRelease.version;
+          const targetUrl = targetRelease.downloadUrl;
+
           const storedVersion =
             typeof localStorage !== 'undefined'
               ? localStorage.getItem(STORAGE_VERSION_KEY)
               : null;
+
           const isVersionMatch =
             res.hasCache &&
-            res.version === APP_DB_VERSION &&
-            storedVersion === APP_DB_VERSION;
+            res.version === targetVersion &&
+            storedVersion === targetVersion;
 
           setHasCachedData(isVersionMatch);
 
           if (isVersionMatch) {
-            setProgressMessage(`Database ${APP_DB_VERSION} found in cache. Loading...`);
-            // Automatically warm up from verified local IndexedDB cache
+            setProgressMessage(`Database ${targetVersion} verified in cache. Warming up & syncing deltas...`);
             const warmupId = getNextId();
             worker.postMessage({
               id: warmupId,
               type: 'WARMUP_DB',
               forceDownload: false,
-              version: APP_DB_VERSION,
+              version: targetVersion,
+              downloadUrl: targetUrl,
               apiOrigin: typeof window !== 'undefined' ? window.location.origin : undefined,
             } as WorkerRequest);
           } else {
-            // Missing or outdated version -> trigger auto-purge and pull routine
             setStatus('downloading');
             setProgress(5);
             setProgressMessage(
-              `New database version detected. Downloading release ${APP_DB_VERSION}...`
+              `Latest database ${targetVersion} detected. Downloading release archive from GitHub...`
             );
             const warmupId = getNextId();
             worker.postMessage({
               id: warmupId,
               type: 'WARMUP_DB',
               forceDownload: true,
-              version: APP_DB_VERSION,
-              downloadUrl: DB_DOWNLOAD_URL,
+              version: targetVersion,
+              downloadUrl: targetUrl,
               apiOrigin: typeof window !== 'undefined' ? window.location.origin : undefined,
             } as WorkerRequest);
           }
@@ -332,15 +409,28 @@ export function useHistoricalDataSync(): UseHistoricalDataSyncReturn {
 
   // Trigger manual warmup or force download
   const startWarmup = useCallback(
-    (forceDownload = false) => {
+    async (forceDownload = false, customVersion?: string, customDownloadUrl?: string) => {
       if (!workerRef.current) return;
+
+      let version = customVersion || latestReleaseVersion || APP_DB_VERSION;
+      let downloadUrl = customDownloadUrl || DB_DOWNLOAD_URL;
+
+      if (forceDownload && !customVersion) {
+        try {
+          const rel = await fetchLatestReleaseMetadata();
+          version = rel.version;
+          downloadUrl = rel.downloadUrl;
+          setLatestReleaseVersion(version);
+        } catch (_) {}
+      }
+
       setStatus(forceDownload ? 'downloading' : 'checking');
       setError(null);
       setProgress(0);
       setProgressMessage(
         forceDownload
-          ? `New database version detected. Downloading release ${APP_DB_VERSION}...`
-          : `Warming up SQLite engine (${APP_DB_VERSION})...`
+          ? `Downloading release ${version} from GitHub...`
+          : `Warming up SQLite engine (${version})...`
       );
 
       const warmupId = getNextId();
@@ -348,12 +438,12 @@ export function useHistoricalDataSync(): UseHistoricalDataSyncReturn {
         id: warmupId,
         type: 'WARMUP_DB',
         forceDownload,
-        version: APP_DB_VERSION,
-        downloadUrl: DB_DOWNLOAD_URL,
+        version,
+        downloadUrl,
         apiOrigin: typeof window !== 'undefined' ? window.location.origin : undefined,
       } as WorkerRequest);
     },
-    [getNextId]
+    [getNextId, latestReleaseVersion, fetchLatestReleaseMetadata]
   );
 
   // Manual cache check trigger
@@ -372,10 +462,66 @@ export function useHistoricalDataSync(): UseHistoricalDataSyncReturn {
     return sendWorkerMessage({
       id,
       type: 'SYNC_DELTAS',
-      version: APP_DB_VERSION,
+      version: latestReleaseVersion || APP_DB_VERSION,
       apiOrigin: typeof window !== 'undefined' ? window.location.origin : undefined,
     });
-  }, [getNextId, sendWorkerMessage]);
+  }, [getNextId, sendWorkerMessage, latestReleaseVersion]);
+
+  // Explicitly trigger a universe computation from the SQLite database
+  const computeLatestUniverse = useCallback(
+    async (): Promise<{ metrics: ComputedStockMetric[]; maxDate: string; totalComputed: number }> => {
+      const id = getNextId();
+      return sendWorkerMessage({
+        id,
+        type: 'COMPUTE_LATEST_METRICS',
+      });
+    },
+    [getNextId, sendWorkerMessage]
+  );
+
+  // Complete end-to-end recompute pipeline: Checks release, pulls DB if outdated, applies deltas, recalculates universe
+  const recomputeLatestDB = useCallback(
+    async (forceRedownload = false) => {
+      try {
+        setError(null);
+        setProgressMessage('Checking for latest GitHub releases & EOD deltas...');
+        const rel = await fetchLatestReleaseMetadata();
+        setLatestReleaseVersion(rel.version);
+
+        const storedVersion =
+          typeof localStorage !== 'undefined'
+            ? localStorage.getItem(STORAGE_VERSION_KEY)
+            : null;
+
+        const needsFullDownload =
+          forceRedownload ||
+          !hasCachedData ||
+          storedVersion !== rel.version ||
+          dbStats?.version !== rel.version;
+
+        if (needsFullDownload) {
+          startWarmup(true, rel.version, rel.downloadUrl);
+          return { type: 'download_started', version: rel.version };
+        } else {
+          const deltaResult = await syncDeltas();
+          const metricsResult = await computeLatestUniverse();
+          return { type: 'recomputed', version: rel.version, deltaResult, metricsResult };
+        }
+      } catch (err: any) {
+        console.error('Recompute latest DB failed:', err);
+        setError(err.message || 'Failed to recompute on latest database');
+        throw err;
+      }
+    },
+    [
+      fetchLatestReleaseMetadata,
+      hasCachedData,
+      dbStats,
+      startWarmup,
+      syncDeltas,
+      computeLatestUniverse,
+    ]
+  );
 
   // Execute typed SQL query against the WASM database
   const runQuery = useCallback(
@@ -386,18 +532,6 @@ export function useHistoricalDataSync(): UseHistoricalDataSyncReturn {
         type: 'EXECUTE_QUERY',
         sql,
         params,
-      });
-    },
-    [getNextId, sendWorkerMessage]
-  );
-
-  // Explicitly trigger a universe computation from the SQLite database
-  const computeLatestUniverse = useCallback(
-    async (): Promise<{ metrics: ComputedStockMetric[]; maxDate: string; totalComputed: number }> => {
-      const id = getNextId();
-      return sendWorkerMessage({
-        id,
-        type: 'COMPUTE_LATEST_METRICS',
       });
     },
     [getNextId, sendWorkerMessage]
@@ -425,9 +559,12 @@ export function useHistoricalDataSync(): UseHistoricalDataSyncReturn {
     deltaSync,
     hasCachedData,
     latestComputedMetrics,
+    latestReleaseVersion,
+    isCheckingRelease,
     startWarmup,
     syncDeltas,
     computeLatestUniverse,
+    recomputeLatestDB,
     runQuery,
     runRealBacktest,
     checkCache,

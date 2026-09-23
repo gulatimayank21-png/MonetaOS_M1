@@ -124,6 +124,7 @@ export interface DbStatusData {
   tableName: string;
   sizeBytes: number;
   tables: string[];
+  version?: string;
   deltaSync?: DeltaSyncResult;
 }
 
@@ -277,7 +278,7 @@ async function uncompressIfZip(
 /**
  * Discovers table structure and computes summary metrics
  */
-function inspectDatabase(db: Database, sizeBytes: number): DbStatusData {
+function inspectDatabase(db: Database, sizeBytes: number, version?: string): DbStatusData {
   const tableRes = db.exec(
     "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';"
   );
@@ -342,6 +343,7 @@ function inspectDatabase(db: Database, sizeBytes: number): DbStatusData {
     tableName: targetTable,
     sizeBytes,
     tables,
+    version,
   };
 }
 
@@ -874,7 +876,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
 
         // Step 6: Inspect and cache database status & compute latest universe metrics
         const currentByteLength = rawBuffer ? rawBuffer.byteLength : buffer.byteLength;
-        const status = inspectDatabase(dbInstance, currentByteLength);
+        const status = inspectDatabase(dbInstance, currentByteLength, targetVersion);
         if (deltaSyncResult) {
           status.deltaSync = deltaSyncResult;
         }
@@ -960,7 +962,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         }
 
         const currentByteLength = rawBuffer ? rawBuffer.byteLength : 0;
-        const status = inspectDatabase(dbInstance, currentByteLength);
+        const status = inspectDatabase(dbInstance, currentByteLength, targetVersion);
         status.deltaSync = deltaResult;
         cachedStatus = status;
 
@@ -988,7 +990,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
             const SQL = await getSQL();
             rawBuffer = cached.buffer;
             dbInstance = new SQL.Database(new Uint8Array(cached.buffer));
-            cachedStatus = inspectDatabase(dbInstance, cached.buffer.byteLength);
+            cachedStatus = inspectDatabase(dbInstance, cached.buffer.byteLength, cached.version);
           }
         }
 

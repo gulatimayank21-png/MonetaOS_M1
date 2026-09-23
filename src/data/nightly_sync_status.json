@@ -1,9 +1,9 @@
 {
-  "lastSuccessfulSync": "2026-09-16T11:29:25.308Z",
-  "lastAttempt": "2026-09-16T11:29:25.308Z",
+  "lastSuccessfulSync": "2026-09-21T13:12:40.220Z",
+  "lastAttempt": "2026-09-21T13:12:40.220Z",
   "status": "success",
   "errorMessage": null,
-  "scheduledCron": "Daily at 18:30 IST (06:30 PM IST)",
+  "scheduledCron": "Daily at 00:00 IST",
   "source": "Official NSE India Archives",
   "updatedIndices": [
     "nifty500",
@@ -19,6 +19,6 @@
     "niftymidcap150": 150,
     "niftysmallcap250": 250
   },
-  "lastActualNSESync": "2026-09-16T11:29:25.308Z",
+  "lastActualNSESync": "2026-09-21T13:12:40.220Z",
   "syncMode": "live_nse_direct"
 }

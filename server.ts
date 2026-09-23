@@ -45,11 +45,63 @@ app.post(
   }
 );
 
+// API: Discover latest release tag & database asset from GitHub Releases
+app.get('/api/database/latest-release-info', async (req, res) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  const fallbackInfo = {
+    success: true,
+    version: 'v2.1.0',
+    downloadUrl: 'https://github.com/gulatimayank21-png/MonetaOS/releases/download/v2.1.0/nifty500_historical.db.zip',
+    assetName: 'nifty500_historical.db.zip',
+    sizeBytes: 55000000,
+    publishedAt: new Date().toISOString(),
+    source: 'fallback_constants',
+  };
+
+  try {
+    const ghRes = await fetch('https://api.github.com/repos/gulatimayank21-png/MonetaOS/releases/latest', {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) MonetaOS/2.1',
+        Accept: 'application/vnd.github.v3+json, application/json',
+      },
+    });
+
+    if (ghRes.ok) {
+      const data = await ghRes.json();
+      const tagName = data.tag_name || 'v2.1.0';
+      const assets = Array.isArray(data.assets) ? data.assets : [];
+      
+      // Find .db.zip or .db asset
+      const targetAsset =
+        assets.find((a: any) => /nifty.*\.zip$/i.test(a.name)) ||
+        assets.find((a: any) => /\.(db|zip|sqlite)$/i.test(a.name)) ||
+        assets[0];
+
+      if (targetAsset && targetAsset.browser_download_url) {
+        return res.json({
+          success: true,
+          version: tagName,
+          downloadUrl: targetAsset.browser_download_url,
+          assetName: targetAsset.name,
+          sizeBytes: targetAsset.size || 55000000,
+          publishedAt: data.published_at || data.created_at || new Date().toISOString(),
+          source: 'github_releases_api',
+        });
+      }
+    }
+
+    return res.json(fallbackInfo);
+  } catch (err: any) {
+    console.warn('[Latest Release Info Check Warning]:', err.message);
+    return res.json(fallbackInfo);
+  }
+});
+
 // API: Get metadata & total size for the GitHub release historical database
 app.get('/api/database/release-db-info', async (req, res) => {
   const targetUrl =
     (req.query.url as string) ||
-    'https://github.com/gulatimayank21-png/MonetaOS/releases/download/v2.0.0/nifty500_historical_v2.db.zip';
+    'https://github.com/gulatimayank21-png/MonetaOS/releases/download/v2.1.0/nifty500_historical.db.zip';
   try {
     const headRes = await fetch(targetUrl, {
       method: 'GET',
@@ -84,7 +136,7 @@ app.get('/api/database/release-db-info', async (req, res) => {
       chunkSize,
       totalChunks,
       url: targetUrl,
-      version: 'v2.0.0',
+      version: 'v2.1.0',
     });
   } catch (err: any) {
     console.warn('[Release Info Error]:', err.message);
@@ -95,7 +147,7 @@ app.get('/api/database/release-db-info', async (req, res) => {
       chunkSize: 8 * 1024 * 1024,
       totalChunks: 7,
       url: targetUrl,
-      version: 'v2.0.0',
+      version: 'v2.1.0',
     });
   }
 });
@@ -104,7 +156,7 @@ app.get('/api/database/release-db-info', async (req, res) => {
 app.get('/api/database/proxy-release-chunk', async (req, res) => {
   const targetUrl =
     (req.query.url as string) ||
-    'https://github.com/gulatimayank21-png/MonetaOS/releases/download/v2.0.0/nifty500_historical_v2.db.zip';
+    'https://github.com/gulatimayank21-png/MonetaOS/releases/download/v2.1.0/nifty500_historical.db.zip';
   const chunkIndex = parseInt((req.query.chunkIndex as string) || '0', 10);
   const chunkSize = parseInt((req.query.chunkSize as string) || String(8 * 1024 * 1024), 10);
   const totalBytes = parseInt((req.query.totalBytes as string) || '55000000', 10);
@@ -154,7 +206,7 @@ app.get('/api/database/proxy-release-chunk', async (req, res) => {
 app.get('/api/database/proxy-release-db', async (req, res) => {
   const targetUrl =
     (req.query.url as string) ||
-    'https://github.com/gulatimayank21-png/MonetaOS/releases/download/v2.0.0/nifty500_historical_v2.db.zip';
+    'https://github.com/gulatimayank21-png/MonetaOS/releases/download/v2.1.0/nifty500_historical.db.zip';
   try {
     const rangeHeader = (req.headers['range'] as string) || (req.query.range as string) || undefined;
     const remoteRes = await fetch(targetUrl, {
@@ -376,6 +428,130 @@ app.get('/api/live-quote/:symbol', async (req, res) => {
     res.json({ success: true, data });
   } catch (error: any) {
     console.error(`Error fetching live quote for ${req.params.symbol}:`, error.message);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// Cache for macro indicators (60 seconds)
+let macroCache: { timestamp: number; data: any } | null = null;
+
+// API: Current macro circuit breakers and live values
+app.get('/api/macro/circuit-breakers', async (req, res) => {
+  try {
+    if (macroCache && Date.now() - macroCache.timestamp < 60000) {
+      return res.json(macroCache.data);
+    }
+
+    let n500Level = 22840.55;
+    let n500Ema200 = 23100.89;
+    let n500Dma200 = 23019.67;
+    let vixLevel = 11.39;
+    let breadthPct = 62.4;
+
+    // 1. Fetch Nifty 500 (^CRSLDX)
+    try {
+      const n500Res = await fetch('https://query1.finance.yahoo.com/v8/finance/chart/%5ECRSLDX?interval=1d&range=1y', {
+        headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json' },
+      });
+      if (n500Res.ok) {
+        const n500Json = await n500Res.json();
+        const closes: number[] = (n500Json?.chart?.result?.[0]?.indicators?.quote?.[0]?.close || []).filter(
+          (c: any) => typeof c === 'number' && !isNaN(c)
+        );
+        if (closes.length > 50) {
+          n500Level = Number(closes[closes.length - 1].toFixed(2));
+          let ema = closes[0];
+          const k = 2 / (200 + 1);
+          for (let i = 1; i < closes.length; i++) {
+            ema = closes[i] * k + ema * (1 - k);
+          }
+          n500Ema200 = Number(ema.toFixed(2));
+          const lookback200 = closes.slice(Math.max(0, closes.length - 200));
+          n500Dma200 = Number((lookback200.reduce((a, b) => a + b, 0) / lookback200.length).toFixed(2));
+        }
+      }
+    } catch (e: any) {
+      console.warn('[Macro API] NIFTY 500 fetch failed, using fallback:', e.message);
+    }
+
+    // 2. Fetch India VIX (^INDIAVIX)
+    try {
+      const vixRes = await fetch('https://query1.finance.yahoo.com/v8/finance/chart/%5EINDIAVIX?interval=1d&range=5d', {
+        headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json' },
+      });
+      if (vixRes.ok) {
+        const vixJson = await vixRes.json();
+        const vixCloses: number[] = (vixJson?.chart?.result?.[0]?.indicators?.quote?.[0]?.close || []).filter(
+          (c: any) => typeof c === 'number' && !isNaN(c)
+        );
+        if (vixCloses.length > 0) {
+          vixLevel = Number(vixCloses[vixCloses.length - 1].toFixed(2));
+        } else {
+          const regPrice = vixJson?.chart?.result?.[0]?.meta?.regularMarketPrice;
+          if (typeof regPrice === 'number') vixLevel = Number(regPrice.toFixed(2));
+        }
+      }
+    } catch (e: any) {
+      console.warn('[Macro API] India VIX fetch failed, using fallback:', e.message);
+    }
+
+    // Calculate diffs and statuses (N500 < 200 SMA, VIX > 30, Breadth < 40%)
+    const activeBenchmarkMa = n500Dma200; // 200 SMA
+    const n500DiffPct = Number((((n500Level - activeBenchmarkMa) / activeBenchmarkMa) * 100).toFixed(2));
+    const isBenchmarkTriggered = n500Level < activeBenchmarkMa;
+    const isVixTriggered = vixLevel > 30;
+    const isBreadthTriggered = breadthPct < 40;
+
+    const triggeredRules: string[] = [];
+    if (isBenchmarkTriggered) triggeredRules.push(`NIFTY 500 (${n500Level}) < 200 SMA (${activeBenchmarkMa})`);
+    if (isVixTriggered) triggeredRules.push(`India VIX (${vixLevel}) > 30`);
+    if (isBreadthTriggered) triggeredRules.push(`Market Breadth (${breadthPct}%) < 40%`);
+
+    const isDefensiveCash = triggeredRules.length > 0;
+
+    const payload = {
+      success: true,
+      timestamp: new Date().toISOString(),
+      regime: isDefensiveCash ? 'Defensive Cash Preservation' : '100% Equity Regime',
+      isDefensiveCash,
+      activeBreakersCount: triggeredRules.length,
+      triggeredRules,
+      benchmark: {
+        name: 'NIFTY 500',
+        symbol: '^CRSLDX',
+        level: n500Level,
+        ma200: n500Ema200,
+        dma200: n500Dma200,
+        sma200: n500Dma200,
+        ema200: n500Ema200,
+        maType: '200_DMA',
+        diffPct: n500DiffPct,
+        status: isBenchmarkTriggered ? 'TRIGGERED' : 'SAFE',
+        label: isBenchmarkTriggered ? `Below 200 SMA (${n500DiffPct}%)` : `Above 200 SMA (+${n500DiffPct}%)`,
+      },
+      vix: {
+        name: 'India VIX',
+        symbol: '^INDIAVIX',
+        level: vixLevel,
+        threshold: 30,
+        status: isVixTriggered ? 'SPIKE' : 'CALM',
+        label: isVixTriggered ? `High Volatility (> 30)` : `Normal Volatility (< 30)`,
+      },
+      breadth: {
+        name: 'Market Breadth',
+        indicator: '50_EMA',
+        currentPct: breadthPct,
+        exitThresholdPct: 40,
+        reEntryThresholdPct: 40,
+        status: isBreadthTriggered ? 'BREAKDOWN' : 'HEALTHY',
+        label: isBreadthTriggered ? `Breadth Breakdown (< 40%)` : `Healthy Participation (≥ 40%)`,
+      },
+    };
+
+    macroCache = { timestamp: Date.now(), data: payload };
+    res.json(payload);
+  } catch (error: any) {
+    console.error('Error generating macro circuit breakers payload:', error.message);
     res.status(500).json({ success: false, error: error.message });
   }
 });

@@ -10,6 +10,7 @@ interface MetricCardsProps {
   dominantSectorInfo: SectorTailwindInfo | null;
   cutoffPct: number;
   avgWinner1YReturn: number;
+  maxDistance52WHigh?: number;
 }
 
 export const MetricCards: React.FC<MetricCardsProps> = ({
@@ -20,6 +21,7 @@ export const MetricCards: React.FC<MetricCardsProps> = ({
   dominantSectorInfo,
   cutoffPct,
   avgWinner1YReturn,
+  maxDistance52WHigh = 15,
 }) => {
   const safe52WCount = Number(within52WCount ?? within52WHighCount ?? 0);
   const winnerRate = totalUniverse > 0 ? ((winnerCount / totalUniverse) * 100).toFixed(1) : '0';
@@ -73,7 +75,7 @@ export const MetricCards: React.FC<MetricCardsProps> = ({
       <div className="bg-amber-50/40 rounded-2xl p-4 border border-amber-200/90 shadow-xs flex flex-col justify-between hover:border-amber-300 transition-colors">
         <div className="flex items-center justify-between">
           <span className="text-[11px] font-bold text-amber-900 uppercase tracking-wider">
-            52W High Rule (≤5%)
+            52W High Rule (≤{maxDistance52WHigh}%)
           </span>
           <div className="p-1.5 rounded-lg bg-amber-100/80 text-amber-700">
             <Crosshair className="w-4 h-4" />

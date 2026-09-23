@@ -177,7 +177,7 @@ export const QuantFilters: React.FC<QuantFiltersProps> = ({
               id="range-52w-distance"
               type="range"
               min="2"
-              max="15"
+              max="20"
               step="1"
               value={filters.maxDistance52WHighPct}
               onChange={(e) => onChangeFilters({ maxDistance52WHighPct: Number(e.target.value) })}

@@ -1,0 +1,66 @@
+{
+  "entities": {
+    "Portfolio": {
+      "title": "Portfolio",
+      "description": "A user-owned investment portfolio containing ledger state, capital balance, and preferences.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Unique portfolio ID" },
+        "name": { "type": "string", "description": "Display name of portfolio (e.g., Primary, Spouse, Parents)" },
+        "ownerName": { "type": "string", "description": "Owner identifier or family member name" },
+        "ownerId": { "type": "string", "description": "Auth UID or client identifier" },
+        "initialCapital": { "type": "number", "description": "Starting capital deployed" },
+        "availableCash": { "type": "number", "description": "Liquid cash available for deployment" },
+        "goldBeesCash": { "type": "number", "description": "Cash parked in GOLDBEES safe-haven" },
+        "totalDeposits": { "type": "number", "description": "Cumulative cash deposits" },
+        "totalWithdrawals": { "type": "number", "description": "Cumulative cash withdrawals" },
+        "benchmark": { "type": "string", "description": "Benchmark index (default: Nifty 500)" },
+        "targetSlots": { "type": "number", "description": "Target number of high-conviction momentum slots" },
+        "createdAt": { "type": "string", "description": "ISO timestamp of creation" },
+        "updatedAt": { "type": "string", "description": "ISO timestamp of last update" }
+      },
+      "required": ["id", "name", "ownerId", "availableCash", "createdAt", "updatedAt"]
+    },
+    "PortfolioLedger": {
+      "title": "PortfolioLedger",
+      "description": "Snapshot of complete active holdings, multi-lot breakdowns, and realized trades for a portfolio.",
+      "type": "object",
+      "properties": {
+        "portfolioId": { "type": "string", "description": "Associated Portfolio ID" },
+        "ownerId": { "type": "string", "description": "Auth UID or client identifier" },
+        "holdings": { "type": "array", "description": "List of active holding positions with individual lots" },
+        "tradebook": { "type": "array", "description": "Chronological audit log of all trade executions" },
+        "availableCash": { "type": "number", "description": "Available cash balance" },
+        "goldBeesCash": { "type": "number", "description": "GOLDBEES parked cash" },
+        "updatedAt": { "type": "string", "description": "ISO timestamp of last ledger modification" }
+      },
+      "required": ["portfolioId", "ownerId", "holdings", "tradebook", "availableCash", "updatedAt"]
+    },
+    "StagingOrders": {
+      "title": "StagingOrders",
+      "description": "Wednesday rebalance orders, circuit breakers, and multi-day retry queue for a portfolio.",
+      "type": "object",
+      "properties": {
+        "portfolioId": { "type": "string", "description": "Associated Portfolio ID" },
+        "ownerId": { "type": "string", "description": "Auth UID or client identifier" },
+        "orders": { "type": "array", "description": "List of staged and historical rebalance orders" },
+        "updatedAt": { "type": "string", "description": "ISO timestamp of last queue update" }
+      },
+      "required": ["portfolioId", "ownerId", "orders", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/portfolios/{portfolioId}": {
+      "schema": "Portfolio",
+      "description": "Portfolio metadata, capital parameters, and owner identification."
+    },
+    "/portfolios/{portfolioId}/data/ledger": {
+      "schema": "PortfolioLedger",
+      "description": "Full holdings state, lot history, and tradebook audit records."
+    },
+    "/portfolios/{portfolioId}/data/staging": {
+      "schema": "StagingOrders",
+      "description": "Wednesday rebalance staging grid and daily retry queue."
+    }
+  }
+}

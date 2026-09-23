@@ -1,14 +1,16 @@
 import React, { useState, useMemo, useCallback, useEffect } from 'react';
 import { INITIAL_NIFTY500_STOCKS, getStocksForIndex } from './data/nifty500Data';
-import { StockRecord, FilterSettings, NSEIndexKey, DataFetchInfo, ComputedStockMetric } from './types';
+import { StockRecord, FilterSettings, NSEIndexKey, DataFetchInfo, ComputedStockMetric, BacktestConfig, SavedStrategy } from './types';
 import { calculateUniverseMetrics } from './utils/quantEngine';
 import { useHistoricalDataSync } from './hooks/useHistoricalDataSync';
 import { formatTradeDateFriendly, getISTTimeInfo, getSyncScheduleDetails } from './utils/syncScheduleUtils';
+import { applyStrategyToPortfolio } from './utils/portfolioStrategyManager';
 
 import { Header } from './components/Header';
 import { DataFreshnessBar } from './components/DataFreshnessBar';
 import { IndexSelectorBar } from './components/IndexSelectorBar';
 import { SummaryComparisonGuide } from './components/SummaryComparisonGuide';
+import { CircuitBreakersCard } from './components/CircuitBreakersCard';
 import { MetricCards } from './components/MetricCards';
 import { IntersectionVennView } from './components/IntersectionVennView';
 import { QuantFilters } from './components/QuantFilters';
@@ -22,6 +24,15 @@ import { NSEUploadModal } from './components/NSEUploadModal';
 import { NightlySyncBanner } from './components/NightlySyncBanner';
 import { CrossSourceAuditModal } from './components/CrossSourceAuditModal';
 import { DatabaseUploadModal } from './components/DatabaseUploadModal';
+import { SavedStrategiesListModal } from './components/SavedStrategiesListModal';
+import { PortfolioLedgerView } from './components/PortfolioLedgerView';
+import { StrategyCockpitView } from './components/StrategyCockpitView';
+import { PortfolioSwitcher } from './components/portfolio/PortfolioSwitcher';
+import { useMultiPortfolio } from './hooks/useMultiPortfolio';
+import {
+  PortfolioLedgerState,
+  updateLedgerWithLiveQuotes,
+} from './utils/portfolioLedgerManager';
 
 export default function App() {
   // Master Universe of all stocks
@@ -64,7 +75,7 @@ export default function App() {
     percentileThreshold: 10, // Step 5.1: Top 10% Super-Trend default
     topCountThreshold: 50, // Step 4 snippet: Top 50 count
     enforce52WHigh: true, // Step 5.3: 52-Week High Rule
-    maxDistance52WHighPct: 5, // within 5% of 52-week high
+    maxDistance52WHighPct: 15, // within 15% of 52-week high (Canonical Rule)
     selectedSector: 'ALL',
     selectedCategory: 'ALL',
     searchQuery: '',
@@ -78,8 +89,10 @@ export default function App() {
   const [isPortfolioOpen, setIsPortfolioOpen] = useState(false);
   const [isRebalanceOpen, setIsRebalanceOpen] = useState(false);
   const [isBacktestOpen, setIsBacktestOpen] = useState(false);
+  const [isSavedStrategiesOpen, setIsSavedStrategiesOpen] = useState(false);
   const [backtestInitialSL, setBacktestInitialSL] = useState(8);
   const [backtestInitialTarget, setBacktestInitialTarget] = useState(25);
+  const [backtestInitialConfig, setBacktestInitialConfig] = useState<BacktestConfig | undefined>(undefined);
   const [isPythonOpen, setIsPythonOpen] = useState(false);
   const [isUploadOpen, setIsUploadOpen] = useState(false);
   const [isAuditOpen, setIsAuditOpen] = useState(false);
@@ -88,6 +101,35 @@ export default function App() {
   const [isFetchingNSE, setIsFetchingNSE] = useState(false);
   const [isSyncingLive, setIsSyncingLive] = useState(false);
   const [refreshNotification, setRefreshNotification] = useState<string | null>(null);
+
+  // Global Navigation Views: View 1 (ledger), View 2 (cockpit), Discovery Universe (universe)
+  const [activeView, setActiveView] = useState<'ledger' | 'cockpit' | 'universe'>('ledger');
+
+  // Cloud Firestore Multi-Portfolio Store & State
+  const {
+    portfolios,
+    activePortfolioId,
+    activeMeta,
+    activeLedger: ledger,
+    syncStatus: cloudSyncStatus,
+    lastSyncTime: cloudLastSyncTime,
+    switchPortfolio,
+    updateLedger: handleUpdateLedger,
+    clearCurrentLedger,
+    createNewPortfolio,
+    updatePortfolioMeta,
+    deletePortfolio,
+  } = useMultiPortfolio();
+
+  // Update ledger holding current prices with live quotes whenever allStocks change
+  useEffect(() => {
+    if (allStocks.length > 0 && ledger.holdings.length > 0) {
+      const updated = updateLedgerWithLiveQuotes(ledger, allStocks);
+      if (JSON.stringify(updated.holdings) !== JSON.stringify(ledger.holdings)) {
+        handleUpdateLedger(updated);
+      }
+    }
+  }, [allStocks, ledger, handleUpdateLedger]);
 
   // Handle filter changes
   const handleUpdateFilters = useCallback((updated: Partial<FilterSettings>) => {
@@ -517,20 +559,59 @@ export default function App() {
     }, 600);
   }, []);
 
+  // Trigger complete recompute on latest database: checks GitHub release, downloads if needed, syncs deltas, computes universe metrics & live quotes
+  const handleRecomputeLatestDB = useCallback(async () => {
+    setIsSyncingLive(true);
+    try {
+      setRefreshNotification('Checking for latest database release and fetching live quotes...');
+      const res = await dbSync.recomputeLatestDB(false);
+      await handleSyncLiveQuotes();
+      if (res?.type === 'download_started') {
+        setRefreshNotification(`Downloading latest DB release (${res.version}). SQLite engine will update automatically.`);
+      } else {
+        setRefreshNotification('Database up-to-date! Recomputed momentum universe and synced live quotes.');
+      }
+      setTimeout(() => setRefreshNotification(null), 4500);
+    } catch (err: any) {
+      setRefreshNotification(`Recompute notice: ${err.message || 'Updated with available local cache.'}`);
+      setTimeout(() => setRefreshNotification(null), 4500);
+    } finally {
+      setIsSyncingLive(false);
+    }
+  }, [dbSync, handleSyncLiveQuotes]);
+
   return (
     <div className="min-h-screen bg-slate-50/60 text-slate-900 flex flex-col antialiased selection:bg-emerald-100 selection:text-emerald-900">
-      {/* App Header */}
+      {/* App Header with Shared Global Navigation */}
       <Header
+        activeView={activeView}
+        onChangeView={setActiveView}
+        holdingsCount={ledger.holdings.length}
         selectedIndex={selectedIndex}
         stockCount={rawStocks.length}
+        portfolioSwitcher={
+          <PortfolioSwitcher
+            portfolios={portfolios}
+            activePortfolioId={activePortfolioId}
+            activeMeta={activeMeta}
+            activeLedger={ledger}
+            syncStatus={cloudSyncStatus}
+            lastSyncTime={cloudLastSyncTime}
+            onSwitch={switchPortfolio}
+            onCreate={createNewPortfolio}
+            onUpdateMeta={updatePortfolioMeta}
+            onDelete={deletePortfolio}
+          />
+        }
         onOpenPortfolio={() => setIsPortfolioOpen(true)}
         onOpenRebalance={() => setIsRebalanceOpen(true)}
         onOpenBacktest={() => setIsBacktestOpen(true)}
+        onOpenSavedStrategies={() => setIsSavedStrategiesOpen(true)}
         onOpenPythonCode={() => setIsPythonOpen(true)}
         onOpenUpload={() => setIsUploadOpen(true)}
         onOpenAuditModal={() => setIsAuditOpen(true)}
         onOpenDatabaseUpload={() => setIsDbUploadOpen(true)}
-        onForceSyncExchange={handleSyncLiveQuotes}
+        onForceSyncExchange={handleRecomputeLatestDB}
         isSyncingLive={isSyncingLive}
         winnerCount={overlappingWinners.length}
       />
@@ -548,59 +629,102 @@ export default function App() {
           </div>
         )}
 
-        {/* Real Data Fetch & Computation Status Bar */}
-        <DataFreshnessBar
-          dataFetchInfo={dataFetchInfo}
-          isComputing={isSyncingLive || dbSync.status === 'downloading' || isRefreshing}
-          onRefreshLive={handleSyncLiveQuotes}
-          activeConstituentsCount={rawStocks.length}
-        />
+        {/* VIEW 1: Portfolio Ledger & Holdings Management */}
+        {activeView === 'ledger' && (
+          <PortfolioLedgerView
+            ledger={ledger}
+            onUpdateLedger={handleUpdateLedger}
+            universeStocks={allStocks}
+            onRefreshQuotes={handleRecomputeLatestDB}
+            isSyncingQuotes={isSyncingLive}
+            onNavigateToCockpit={() => setActiveView('cockpit')}
+          />
+        )}
 
-        {/* Target Universe Index Selector */}
-        <IndexSelectorBar
-          selectedIndex={selectedIndex}
-          onSelectIndex={(idx) => setSelectedIndex(idx)}
-          stockCount={rawStocks.length}
-          winnerCount={overlappingWinners.length}
-        />
+        {/* VIEW 2: Strategy Cockpit & Wednesday Rebalance Reconciliation */}
+        {activeView === 'cockpit' && (
+          <StrategyCockpitView
+            ledger={ledger}
+            onUpdateLedger={handleUpdateLedger}
+            universeStocks={allStocks}
+            monthlySipAmount={activeMeta.monthlySipAmount ?? 25000}
+            onNavigateToLedger={() => setActiveView('ledger')}
+          />
+        )}
 
-        {/* Quant Philosophy & Timeframe Guide (Collapsible) */}
-        <SummaryComparisonGuide />
+        {/* VIEW 3 / Discovery: Momentum Universe Screener & Multi-Timeframe Ranking */}
+        {activeView === 'universe' && (
+          <>
+            {/* Real Data Fetch & Computation Status Bar */}
+            <DataFreshnessBar
+              dataFetchInfo={dataFetchInfo}
+              isComputing={isSyncingLive || dbSync.status === 'downloading' || isRefreshing}
+              onRefreshLive={handleRecomputeLatestDB}
+              activeConstituentsCount={rawStocks.length}
+              dbVersion={dbSync.dbStats?.version || dbSync.latestReleaseVersion}
+              dbSyncStatus={dbSync.status}
+              dbSyncProgress={dbSync.progress}
+              dbSyncMessage={dbSync.progressMessage}
+              deltaSyncCount={dbSync.deltaSync?.syncedCount}
+            />
 
-        {/* 4 Quantitative KPI Cards */}
-        <MetricCards
-          totalUniverse={stats.totalUniverse}
-          winnerCount={stats.winnerCount}
-          within52WCount={stats.within52WHighCount ?? stats.within52WCount ?? 0}
-          dominantSectorInfo={sectorTailwinds.length > 0 ? sectorTailwinds[0] : null}
-          cutoffPct={filters.percentileThreshold}
-          avgWinner1YReturn={stats.avgWinner1YReturn}
-        />
+            {/* Target Universe Index Selector */}
+            <IndexSelectorBar
+              selectedIndex={selectedIndex}
+              onSelectIndex={(idx) => setSelectedIndex(idx)}
+              stockCount={rawStocks.length}
+              winnerCount={overlappingWinners.length}
+            />
 
-        {/* Multi-Timeframe Overlap Matrix (Intersection of 1M ∩ 3M ∩ 1Y) */}
-        <IntersectionVennView
-          processedStocks={processedStocks}
-          cutoffPercentile={filters.percentileThreshold}
-          showOnlyWinners={filters.showOnlyWinners}
-          onToggleShowOnlyWinners={(val) => handleUpdateFilters({ showOnlyWinners: val })}
-        />
+            {/* Quant Philosophy & Timeframe Guide (Collapsible) */}
+            <SummaryComparisonGuide />
 
-        {/* Quant Strategy Controls & Filters */}
-        <QuantFilters
-          filters={filters}
-          onChangeFilters={handleUpdateFilters}
-          sectorTailwinds={sectorTailwinds}
-          availableSectors={availableSectors}
-        />
+            {/* Macro Circuit Breakers Live Status Card - Visible at all times */}
+            <CircuitBreakersCard
+              variant="banner"
+              universeStocks={allStocks}
+              className="mb-3.5"
+            />
 
-        {/* Quantitative Momentum Ranking Table */}
-        <StockTable
-          stocks={filteredAndSortedStocks}
-          sectorTailwinds={sectorTailwinds}
-          cutoffRank={cutoffRank}
-          onSelectStock={(stock) => setSelectedStock(stock)}
-          maxDistance52WHigh={filters.maxDistance52WHighPct}
-        />
+            {/* 4 Quantitative KPI Cards */}
+            <MetricCards
+              totalUniverse={stats.totalUniverse}
+              winnerCount={stats.winnerCount}
+              within52WCount={stats.within52WHighCount ?? stats.within52WCount ?? 0}
+              dominantSectorInfo={sectorTailwinds.length > 0 ? sectorTailwinds[0] : null}
+              cutoffPct={filters.percentileThreshold}
+              avgWinner1YReturn={stats.avgWinner1YReturn}
+              maxDistance52WHigh={filters.maxDistance52WHighPct}
+            />
+
+            {/* Multi-Timeframe Overlap Matrix (Intersection of 1M ∩ 3M ∩ 1Y) */}
+            <IntersectionVennView
+              processedStocks={processedStocks}
+              cutoffPercentile={filters.percentileThreshold}
+              showOnlyWinners={filters.showOnlyWinners}
+              onToggleShowOnlyWinners={(val) => handleUpdateFilters({ showOnlyWinners: val })}
+              maxDistance52WHigh={filters.maxDistance52WHighPct}
+              enforce52WHigh={filters.enforce52WHigh}
+            />
+
+            {/* Quant Strategy Controls & Filters */}
+            <QuantFilters
+              filters={filters}
+              onChangeFilters={handleUpdateFilters}
+              sectorTailwinds={sectorTailwinds}
+              availableSectors={availableSectors}
+            />
+
+            {/* Quantitative Momentum Ranking Table */}
+            <StockTable
+              stocks={filteredAndSortedStocks}
+              sectorTailwinds={sectorTailwinds}
+              cutoffRank={cutoffRank}
+              onSelectStock={(stock) => setSelectedStock(stock)}
+              maxDistance52WHigh={filters.maxDistance52WHighPct}
+            />
+          </>
+        )}
       </main>
 
       {/* Footer */}
@@ -630,6 +754,7 @@ export default function App() {
         isOpen={isPortfolioOpen}
         onClose={() => setIsPortfolioOpen(false)}
         winners={overlappingWinners}
+        allStocks={allStocks}
         sectorTailwinds={sectorTailwinds}
         onOpenBacktest={(sl, target) => {
           setBacktestInitialSL(sl);
@@ -641,9 +766,36 @@ export default function App() {
       {/* 10-Year In-App Strategy Backtester & Scenario Simulator */}
       <BacktestSimulatorModal
         isOpen={isBacktestOpen}
-        onClose={() => setIsBacktestOpen(false)}
+        onClose={() => {
+          setIsBacktestOpen(false);
+          setBacktestInitialConfig(undefined);
+        }}
         initialStopLoss={backtestInitialSL}
         initialTargetGain={backtestInitialTarget}
+        initialConfig={backtestInitialConfig}
+        onApplyStrategyToPortfolio={(strat, targetMode, newName, newCap) => {
+          applyStrategyToPortfolio(strat, targetMode, newName, newCap);
+          setIsBacktestOpen(false);
+          setIsPortfolioOpen(true);
+        }}
+      />
+
+      {/* Saved Strategy Profiles Library Modal */}
+      <SavedStrategiesListModal
+        isOpen={isSavedStrategiesOpen}
+        onClose={() => setIsSavedStrategiesOpen(false)}
+        onLoadStrategy={(strat) => {
+          setIsSavedStrategiesOpen(false);
+          setBacktestInitialConfig(strat.config);
+          setBacktestInitialSL(strat.config.stopLossPct);
+          setBacktestInitialTarget(strat.config.targetGainPct);
+          setIsBacktestOpen(true);
+        }}
+        onApplyStrategy={(strat) => {
+          applyStrategyToPortfolio(strat, 'live');
+          setIsSavedStrategiesOpen(false);
+          setIsPortfolioOpen(true);
+        }}
       />
 
       {/* Monthly Rebalancing & Exit Watchdog Modal (Step 5.2) */}

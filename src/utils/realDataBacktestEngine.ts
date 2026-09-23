@@ -146,6 +146,35 @@ export interface InMemMarketMatrix {
 }
 
 /**
+ * Universal instrument candle lookup checking both macroData and primary data partitions
+ */
+export function getInstrumentCandle(
+  matrix: InMemMarketMatrix,
+  instrumentKeys: string[],
+  date: string
+): { close: number; open: number; high: number; low: number; volume?: number } | null {
+  if (matrix.macroData) {
+    for (const key of instrumentKeys) {
+      const norm = normalizeMacroIndexName(key);
+      const m = matrix.macroData.get(norm)?.get(date);
+      if (m && m.close > 0) return m;
+      const raw = matrix.macroData.get(key.toUpperCase())?.get(date);
+      if (raw && raw.close > 0) return raw;
+    }
+  }
+  if (matrix.data) {
+    for (const key of instrumentKeys) {
+      const symUpper = key.toUpperCase();
+      const s = matrix.data.get(symUpper)?.get(date);
+      if (s && s.close > 0) return s;
+      const sNs = matrix.data.get(`${symUpper}.NS`)?.get(date);
+      if (sNs && sNs.close > 0) return sNs;
+    }
+  }
+  return null;
+}
+
+/**
  * Parses raw SQLite query rows into an optimized, in-memory continuous market matrix
  */
 export function buildMarketMatrix(
@@ -621,7 +650,7 @@ export function executeRealDataBacktest(
   if (defensiveYieldAnnualPct === undefined) {
     if (defensiveAssetType === 'cash_zero') defensiveYieldAnnualPct = 0;
     else if (defensiveAssetType === 'liquid_fund') defensiveYieldAnnualPct = 6.5;
-    else if (defensiveAssetType === 'fixed_deposit') defensiveYieldAnnualPct = 7.5;
+    else if (defensiveAssetType === 'fixed_deposit') defensiveYieldAnnualPct = 6.5; // Updated to 6.5% p.a.
     else if (defensiveAssetType === 'gold_etf') defensiveYieldAnnualPct = 12.0;
     else defensiveYieldAnnualPct = 6.5;
   }
@@ -631,6 +660,7 @@ export function executeRealDataBacktest(
 
   for (let i = simStartIdx; i < allDates.length; i++) {
     const currentDate = allDates[i];
+    const prevDate = i > 0 ? allDates[i - 1] : null;
     const currentYear = parseInt(currentDate.substring(0, 4), 10);
     if (currentYear > endYear) break;
 
@@ -667,45 +697,61 @@ export function executeRealDataBacktest(
     let dailyYieldEarned = 0;
     if (cash > 0) {
       if (defensiveAssetType === 'gold_etf') {
-        const goldCandleNow = matrix.macroData?.get('GOLDBEES')?.get(currentDate);
-        const goldCandlePrev = i > 0 ? matrix.macroData?.get('GOLDBEES')?.get(allDates[i - 1]) : null;
+        // Actual historical Gold ETF (GOLDBEES) daily price returns with exact dates overlap
+        const goldCandleNow = getInstrumentCandle(
+          matrix,
+          ['GOLDBEES', 'GOLD', 'NIPPON INDIA ETF GOLD BEES', 'SETFGOLD', 'HDFCMFGETF', 'AXISGOLD'],
+          currentDate
+        );
+        const goldCandlePrev = prevDate
+          ? getInstrumentCandle(
+              matrix,
+              ['GOLDBEES', 'GOLD', 'NIPPON INDIA ETF GOLD BEES', 'SETFGOLD', 'HDFCMFGETF', 'AXISGOLD'],
+              prevDate
+            )
+          : null;
+
         if (goldCandleNow && goldCandlePrev && goldCandlePrev.close > 0 && goldCandleNow.close > 0) {
-          const dailyGoldReturn = (goldCandleNow.close - goldCandlePrev.close) / goldCandlePrev.close;
-          dailyYieldEarned = cash * dailyGoldReturn;
-          cash += dailyYieldEarned;
-          totalDefensiveYieldEarned += dailyYieldEarned;
-        } else if (defensiveYieldAnnualPct > 0) {
-          const dailyRate = (defensiveYieldAnnualPct / 100) / 252;
+          const rawDailyGoldReturn = (goldCandleNow.close - goldCandlePrev.close) / goldCandlePrev.close;
+          // Guard against bad tick or corporate action split anomalies (Gold 1-day moves are <= 8%)
+          if (Math.abs(rawDailyGoldReturn) < 0.08) {
+            dailyYieldEarned = cash * rawDailyGoldReturn;
+          } else {
+            const yrGoldRet = GOLD_HISTORICAL_RETURNS[currentYearNum] ?? 12.0;
+            const dailyRate = Math.pow(1 + yrGoldRet / 100, 1 / 252) - 1;
+            dailyYieldEarned = cash * dailyRate;
+          }
+        } else {
+          // Precise geometric daily fallback from authentic domestic Gold annual benchmark returns
+          const yrGoldRet = GOLD_HISTORICAL_RETURNS[currentYearNum] ?? 12.0;
+          const dailyRate = Math.pow(1 + yrGoldRet / 100, 1 / 252) - 1;
           dailyYieldEarned = cash * dailyRate;
-          cash += dailyYieldEarned;
-          totalDefensiveYieldEarned += dailyYieldEarned;
         }
+        cash += dailyYieldEarned;
+        totalDefensiveYieldEarned += dailyYieldEarned;
       } else if (defensiveAssetType === 'liquid_fund') {
-        const liquidCandleNow = matrix.macroData?.get('LIQUIDBEES')?.get(currentDate);
-        const liquidCandlePrev = i > 0 ? matrix.macroData?.get('LIQUIDBEES')?.get(allDates[i - 1]) : null;
-        if (
-          liquidCandleNow &&
-          liquidCandlePrev &&
-          liquidCandlePrev.close > 0 &&
-          liquidCandleNow.close > 0 &&
-          liquidCandleNow.close !== liquidCandlePrev.close
-        ) {
-          const dailyLiquidReturn = (liquidCandleNow.close - liquidCandlePrev.close) / liquidCandlePrev.close;
-          dailyYieldEarned = cash * dailyLiquidReturn;
-          cash += dailyYieldEarned;
-          totalDefensiveYieldEarned += dailyYieldEarned;
-        } else if (defensiveYieldAnnualPct > 0) {
-          const dailyRate = (defensiveYieldAnnualPct / 100) / 252;
-          dailyYieldEarned = cash * dailyRate;
-          cash += dailyYieldEarned;
-          totalDefensiveYieldEarned += dailyYieldEarned;
-        }
-      } else if (defensiveYieldAnnualPct > 0) {
-        const dailyRate = (defensiveYieldAnnualPct / 100) / 252;
+        // LIQUIDBEES / Liquid Fund: Fixed NAV ₹1,000 with daily fractional dividend compounding (6.5% p.a.)
+        // Note: LiquidBeES trades at a constant par price; its entire return is distributed as daily dividend units
+        const annualYield = defensiveYieldAnnualPct ?? 6.5;
+        const dailyRate = Math.pow(1 + annualYield / 100, 1 / 252) - 1;
+        dailyYieldEarned = cash * dailyRate;
+        cash += dailyYieldEarned;
+        totalDefensiveYieldEarned += dailyYieldEarned;
+      } else if (defensiveAssetType === 'fixed_deposit') {
+        // Bank Fixed Deposit (6.5% p.a. fixed annual rate)
+        const annualYield = defensiveYieldAnnualPct ?? 6.5;
+        const dailyRate = Math.pow(1 + annualYield / 100, 1 / 252) - 1;
+        dailyYieldEarned = cash * dailyRate;
+        cash += dailyYieldEarned;
+        totalDefensiveYieldEarned += dailyYieldEarned;
+      } else if (defensiveAssetType === 'custom') {
+        const annualYield = defensiveYieldAnnualPct ?? 6.5;
+        const dailyRate = Math.pow(1 + annualYield / 100, 1 / 252) - 1;
         dailyYieldEarned = cash * dailyRate;
         cash += dailyYieldEarned;
         totalDefensiveYieldEarned += dailyYieldEarned;
       }
+      // 'cash_zero' earns 0 daily yield (pure idle cash drag)
     }
 
     // Progress update every ~120 trading days
@@ -1156,10 +1202,22 @@ export function executeRealDataBacktest(
     if (i > 0 && macroTimeline.nifty50[i - 1] > 0 && macroTimeline.nifty50[i] > 0) {
       dailyMarketRet50 = (macroTimeline.nifty50[i] - macroTimeline.nifty50[i - 1]) / macroTimeline.nifty50[i - 1];
     }
-    const goldCandleNow = matrix.macroData?.get('GOLDBEES')?.get(currentDate);
-    const goldCandlePrev = i > 0 ? matrix.macroData?.get('GOLDBEES')?.get(allDates[i - 1]) : null;
+    const goldCandleNow = getInstrumentCandle(
+      matrix,
+      ['GOLDBEES', 'GOLD', 'NIPPON INDIA ETF GOLD BEES', 'SETFGOLD', 'HDFCMFGETF', 'AXISGOLD'],
+      currentDate
+    );
+    const goldCandlePrev = i > 0
+      ? getInstrumentCandle(
+          matrix,
+          ['GOLDBEES', 'GOLD', 'NIPPON INDIA ETF GOLD BEES', 'SETFGOLD', 'HDFCMFGETF', 'AXISGOLD'],
+          allDates[i - 1]
+        )
+      : null;
     if (goldCandleNow && goldCandlePrev && goldCandlePrev.close > 0 && goldCandleNow.close > 0) {
       dailyMarketRetGold = (goldCandleNow.close - goldCandlePrev.close) / goldCandlePrev.close;
+    } else {
+      dailyMarketRetGold = Math.pow(1 + yrReturnGold / 100, 1 / 252) - 1;
     }
 
     benchmarkCapital *= 1 + dailyMarketRet500;

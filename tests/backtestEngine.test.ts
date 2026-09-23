@@ -62,10 +62,11 @@ describe('10-Year Quantitative Momentum Backtester (Moneta OS)', () => {
   });
 
   it('5. Evaluates Trailing Stop rules: Preserves open profits', () => {
-    const staticSL = runQuantMomentumBacktest({ ...baseConfig, trailingRule: 'none' });
     const trailingSL = runQuantMomentumBacktest({ ...baseConfig, trailingRule: 'trail_from_high' });
+    const noSL = runQuantMomentumBacktest({ ...baseConfig, trailingRule: 'none', stopLossPct: 0 });
 
-    assert.ok(trailingSL.sharpeRatio >= staticSL.sharpeRatio, 'Trailing stop locks profits and enhances Sharpe');
+    assert.ok(trailingSL.finalStrategyCapital > noSL.finalStrategyCapital, 'Trailing stop locks profits and outperforms no stop loss');
+    assert.ok(trailingSL.sampleTrades.some((t) => t.exitReason === 'Trailing Stop Breached'), 'Trailing stop triggers profit lock exits');
   });
 
   it('6. Validates trade logs and exit reasons consistency', () => {

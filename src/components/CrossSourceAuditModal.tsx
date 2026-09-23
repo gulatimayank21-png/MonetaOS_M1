@@ -23,6 +23,7 @@ export const CrossSourceAuditModal: React.FC<CrossSourceAuditModalProps> = ({
   const [isLoading, setIsLoading] = useState(false);
   const [customTicker, setCustomTicker] = useState('');
   const [customAudit, setCustomAudit] = useState<CrossSourceQuoteComparison | null>(null);
+  const [customError, setCustomError] = useState<string | null>(null);
 
   const runRandomAudit = async () => {
     setIsLoading(true);
@@ -41,18 +42,20 @@ export const CrossSourceAuditModal: React.FC<CrossSourceAuditModalProps> = ({
       runRandomAudit();
       setCustomAudit(null);
       setCustomTicker('');
+      setCustomError(null);
     }
   }, [isOpen]);
 
   const handleAuditCustomStock = async () => {
     const clean = customTicker.trim().toUpperCase();
     if (!clean) return;
+    setCustomError(null);
     const found = universe.find((s) => s.ticker === clean || s.symbol.replace(/\.NS$/, '') === clean);
     if (found) {
       const res = await verifyQuoteCrossSource(found);
       setCustomAudit(res);
     } else {
-      alert(`Stock ${clean} not found in current active universe`);
+      setCustomError(`Stock "${clean}" not found in current active universe.`);
     }
   };
 
@@ -223,6 +226,13 @@ export const CrossSourceAuditModal: React.FC<CrossSourceAuditModalProps> = ({
                 Run Dual Audit
               </button>
             </div>
+
+            {customError && (
+              <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>{customError}</span>
+              </div>
+            )}
 
             {customAudit && (
               <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">

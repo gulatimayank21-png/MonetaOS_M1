@@ -7,6 +7,8 @@ interface IntersectionVennViewProps {
   cutoffPercentile: number;
   showOnlyWinners: boolean;
   onToggleShowOnlyWinners: (val: boolean) => void;
+  maxDistance52WHigh?: number;
+  enforce52WHigh?: boolean;
 }
 
 export const IntersectionVennView: React.FC<IntersectionVennViewProps> = ({
@@ -14,6 +16,8 @@ export const IntersectionVennView: React.FC<IntersectionVennViewProps> = ({
   cutoffPercentile,
   showOnlyWinners,
   onToggleShowOnlyWinners,
+  maxDistance52WHigh = 15,
+  enforce52WHigh = true,
 }) => {
   const [showVennDetails, setShowVennDetails] = useState(false);
 
@@ -242,7 +246,7 @@ export const IntersectionVennView: React.FC<IntersectionVennViewProps> = ({
           </div>
 
           <p className="text-[11px] text-slate-600 bg-white p-2.5 rounded-lg border border-slate-200 leading-relaxed">
-            <strong>Quant Insight:</strong> Requiring a stock to be in the top quartile of 1-Month, 3-Month, and 1-Year returns eliminates over 90% of false breakouts. Applying the 52-Week High Rule (within 5%) isolates the final high-probability trend leaders.
+            <strong>Quant Insight:</strong> Requiring a stock to be in the top quartile of 1-Month, 3-Month, and 1-Year returns eliminates over 90% of false breakouts. Applying the 52-Week High Rule ({enforce52WHigh ? `within ${maxDistance52WHigh}%` : 'Filter disabled'}) isolates the final high-probability trend leaders with minimal overhead resistance.
           </p>
         </div>
       )}
