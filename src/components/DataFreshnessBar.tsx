@@ -1,5 +1,5 @@
-import React from 'react';
-import { Clock, Database, RefreshCw, ShieldCheck, AlertCircle, CalendarClock, DownloadCloud, CheckCircle2, Sparkles } from 'lucide-react';
+import React, { useState } from 'react';
+import { Clock, Database, ShieldCheck, AlertCircle, CalendarClock, DownloadCloud, Sparkles, ChevronDown, ChevronUp, Layers } from 'lucide-react';
 import { DataFetchInfo } from '../types';
 import { getSyncScheduleDetails } from '../utils/syncScheduleUtils';
 
@@ -17,8 +17,6 @@ interface DataFreshnessBarProps {
 
 export const DataFreshnessBar: React.FC<DataFreshnessBarProps> = ({
   dataFetchInfo,
-  isComputing = false,
-  onRefreshLive,
   activeConstituentsCount = 500,
   dbVersion = 'v2.1.0',
   dbSyncStatus = 'ready',
@@ -26,6 +24,8 @@ export const DataFreshnessBar: React.FC<DataFreshnessBarProps> = ({
   dbSyncMessage,
   deltaSyncCount,
 }) => {
+  const [isExpanded, setIsExpanded] = useState(false);
+
   const syncDetails = getSyncScheduleDetails(
     dataFetchInfo.dbTradeDate || '2026-09-15',
     dataFetchInfo.fetchedAt
@@ -35,98 +35,91 @@ export const DataFreshnessBar: React.FC<DataFreshnessBarProps> = ({
   const isChecking = dbSyncStatus === 'checking';
 
   return (
-    <div
-      id="data-freshness-bar"
-      className="w-full bg-slate-900 border border-slate-700/80 rounded-xl p-4 sm:p-5 shadow-lg text-slate-100 mb-6 transition-all space-y-3"
-    >
-      <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-4">
-        {/* Left Section: Timestamp Callout & Source */}
-        <div className="flex items-start gap-3.5 flex-1">
-          <div className="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 shrink-0 mt-0.5">
-            <CalendarClock className="w-5 h-5" />
+    <div className="w-full bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 text-slate-200 transition-all space-y-3">
+      {/* Top summary row (clickable to expand details) */}
+      <div
+        onClick={() => setIsExpanded((prev) => !prev)}
+        className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 cursor-pointer select-none group"
+      >
+        <div className="flex items-center gap-3">
+          <div className="p-2 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 shrink-0">
+            <CalendarClock className="w-4 h-4" />
           </div>
-
-          <div className="space-y-1.5 flex-1">
-            {/* Badges row */}
+          <div className="space-y-0.5">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs font-semibold uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
+              <span className="text-xs font-bold text-white flex items-center gap-1.5">
                 <span className="inline-block w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                NSE Bhavcopy Database
+                NSE Bhavcopy EOD Pipeline
               </span>
-
-              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-mono font-semibold bg-emerald-950/80 text-emerald-300 border border-emerald-700/60">
-                <Database className="w-3 h-3 text-emerald-400" />
+              <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-emerald-950 text-emerald-300 border border-emerald-800/60">
                 DB {dbVersion}
               </span>
-
-              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-indigo-950/80 text-indigo-300 border border-indigo-700/60">
-                <ShieldCheck className="w-3.5 h-3.5 text-indigo-400" />
+              <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-slate-800 text-slate-300 border border-slate-700">
                 Session: {syncDetails.dbTradeDateFormatted}
               </span>
-
-              {deltaSyncCount !== undefined && deltaSyncCount > 0 && (
-                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-cyan-950/70 text-cyan-300 border border-cyan-800/60">
-                  <Sparkles className="w-3 h-3 text-cyan-400" />
-                  +{deltaSyncCount} EOD Deltas Ingested
-                </span>
-              )}
-
-              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-amber-950/50 text-amber-300 border border-amber-800/50">
-                <Clock className="w-3 h-3 text-amber-400" />
-                Daily Sync: 6:30 PM IST
-              </span>
-
-              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-slate-800 text-slate-300 border border-slate-700">
-                {activeConstituentsCount} Constituents Active
+              <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-amber-950/60 text-amber-300 border border-amber-800/50">
+                Daily Cadence: 6:30 PM IST
               </span>
             </div>
-
-            {/* Primary Headline Message */}
-            <p className="text-sm sm:text-base font-semibold text-slate-100 leading-snug">
+            <p className="text-[11px] text-slate-400 group-hover:text-slate-200 transition-colors">
               {syncDetails.headlineMessage}
             </p>
-
-            {/* Detailed Explanation / 6:30 PM Schedule Note */}
-            <div className="text-xs text-slate-300 bg-slate-800/70 border border-slate-700/60 rounded-lg p-2.5 mt-2 space-y-1">
-              <p className="flex items-start gap-1.5 text-slate-300">
-                <AlertCircle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
-                <span>
-                  <strong className="text-amber-300 font-medium">Daily Sync Schedule:</strong> {syncDetails.detailedScheduleNote}
-                </span>
-              </p>
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-400 text-[11px] pt-1 border-t border-slate-700/50">
-                <span>
-                  Source: <span className="text-slate-200 font-medium">{dataFetchInfo.source}</span>
-                </span>
-                <span>•</span>
-                <span>
-                  Verified Database Trade Date: <span className="text-emerald-300 font-mono font-medium">{syncDetails.dbTradeDate}</span>
-                </span>
-                <span>•</span>
-                <span>
-                  Last Ingestion Check: <span className="text-slate-200 font-mono">{syncDetails.syncTimestampFormatted}</span>
-                </span>
-              </div>
-            </div>
           </div>
         </div>
 
-        {/* Right Section: Action / Recompute Control */}
-        {onRefreshLive && (
-          <div className="flex items-center gap-2 self-start lg:self-center shrink-0 mt-2 lg:mt-0">
-            <button
-              id="recompute-data-btn"
-              onClick={onRefreshLive}
-              disabled={isComputing || isDownloading}
-              className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-800 disabled:text-slate-500 text-white text-xs sm:text-sm font-semibold transition shadow-sm border border-emerald-500/30 active:scale-95 cursor-pointer disabled:cursor-not-allowed"
-              title="Recalculate momentum factors from the latest database"
-            >
-              <RefreshCw className={`w-4 h-4 ${isComputing || isDownloading ? 'animate-spin text-emerald-300' : ''}`} />
-              <span>{isDownloading ? 'Downloading DB...' : isComputing ? 'Computing Latest DB...' : 'Recompute on Latest DB'}</span>
-            </button>
-          </div>
-        )}
+        <div className="flex items-center gap-2 self-end sm:self-auto shrink-0">
+          <span className="text-[11px] text-slate-400 font-medium group-hover:text-emerald-400 transition-colors flex items-center gap-1">
+            {isExpanded ? 'Hide Architecture Specs' : 'View Setup & Specs'}
+            {isExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+          </span>
+        </div>
       </div>
+
+      {/* Expanded Architecture and Source Specification */}
+      {isExpanded && (
+        <div className="pt-3 border-t border-slate-800 text-xs space-y-2.5 animate-in fade-in slide-in-from-top-1">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div className="bg-slate-800/70 border border-slate-700/60 rounded-xl p-3 space-y-1">
+              <div className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider font-mono flex items-center gap-1.5">
+                <Clock className="w-3.5 h-3.5 text-amber-400" />
+                <span>Sync Cadence</span>
+              </div>
+              <p className="text-slate-200 leading-snug">
+                {syncDetails.detailedScheduleNote}
+              </p>
+            </div>
+
+            <div className="bg-slate-800/70 border border-slate-700/60 rounded-xl p-3 space-y-1">
+              <div className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider font-mono flex items-center gap-1.5">
+                <Database className="w-3.5 h-3.5 text-emerald-400" />
+                <span>Data Ingestion</span>
+              </div>
+              <p className="text-slate-200 leading-snug">
+                Official Bhavcopy &amp; constituent weights across {activeConstituentsCount} active stocks.
+              </p>
+            </div>
+
+            <div className="bg-slate-800/70 border border-slate-700/60 rounded-xl p-3 space-y-1">
+              <div className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider font-mono flex items-center gap-1.5">
+                <ShieldCheck className="w-3.5 h-3.5 text-indigo-400" />
+                <span>Integrity &amp; Audit</span>
+              </div>
+              <p className="text-slate-200 leading-snug">
+                Verified Database Trade Date: <strong className="text-emerald-300 font-mono">{syncDetails.dbTradeDate}</strong>
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400 pt-1">
+            <span>
+              Source: <span className="text-slate-200 font-medium">{dataFetchInfo.source}</span>
+            </span>
+            <span>
+              Last Ingestion Check: <span className="text-slate-200 font-mono">{syncDetails.syncTimestampFormatted}</span>
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* Download / Sync Progress Bar */}
       {(isDownloading || isChecking) && (
@@ -151,5 +144,3 @@ export const DataFreshnessBar: React.FC<DataFreshnessBarProps> = ({
     </div>
   );
 };
-
-

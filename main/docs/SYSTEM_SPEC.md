@@ -402,5 +402,22 @@ MonetaOS enforces institutional-grade test automation before any build, publish,
 
 ---
 
-## 7. Maintenance Protocol
+## 7. Responsive Mobile UI Architecture
+
+MonetaOS features a responsive layout system tailored for seamless execution on both desktop/laptop viewports and mobile smartphones/tablets without sacrificing institutional data density:
+1. **Header & Telemetry**:
+   - Compact top-right status badge (`EOD Sync 6:30 PM IST`) with hover/click telemetry popover displaying real-time WebSocket state, data cache timestamp, and latency diagnostics.
+   - Fluid navigation bar with responsive active view tabs and 2-line stacked typography on mobile viewports (`Portfolio / Ledger`, `Strategy / Cockpit`, `Momentum / Universe`) ensuring complete legibility without text truncation or horizontal overflow.
+2. **KPI Metrics Grid**:
+   - Adaptive grid transforming from single/double columns on mobile (`grid-cols-1 sm:grid-cols-2`) to 5-column dashboards on desktop (`lg:grid-cols-5`).
+3. **Stacked Card View vs. Data Table**:
+   - **Active Holdings**: Automatically renders touch-optimized stacked cards on small screens (`block md:hidden`) showing ticker, sector, allocation bar, shares/cost, CMP, unrealized P&L, day's change, expandable lot drawer, and quick actions (`+Lot`, `Sell`, `Edit`, `Trash`), while retaining the data grid on larger screens (`hidden md:block`).
+   - **Rebalance Staging Grid**: Implements mobile-specific action cards for proposed buys, sells, partial trims, and retry queues with inline quantity adjustments and batch approval controls.
+   - **Tradebook & Closed Positions**: Displays rich audit cards with FIFO accounting details, holding periods, entry/exit prices, and realized profit/loss metrics.
+4. **Data Freshness & Footer Telemetry**:
+   - Relocated from intrusive top banners to a dedicated footer bar (`DataFreshnessBar`), preserving screen real estate for portfolio monitoring and rebalance execution.
+
+---
+
+## 8. Maintenance Protocol
 Whenever modifications are made to quantitative rules, data structures, filter mechanics, or architectural components, **this document must be updated in sync** to preserve complete architectural alignment.

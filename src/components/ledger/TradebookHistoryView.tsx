@@ -209,113 +209,219 @@ export const TradebookHistoryView: React.FC<TradebookHistoryViewProps> = ({ ledg
         </div>
       </div>
 
-      {/* Transactions Table */}
-      <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
-        <table className="w-full text-left border-collapse text-xs font-mono">
-          <thead>
-            <tr className="bg-slate-50/90 border-b border-slate-200 text-slate-500 text-[11px] uppercase tracking-wider">
-              <th className="py-2.5 px-3 font-semibold">Date</th>
-              <th className="py-2.5 px-3 font-semibold">Type</th>
-              <th className="py-2.5 px-3 font-semibold">Ticker &amp; Instrument</th>
-              <th className="py-2.5 px-3 font-semibold text-right">Shares</th>
-              <th className="py-2.5 px-3 font-semibold text-right">Price (₹)</th>
-              <th className="py-2.5 px-3 font-semibold text-right">Trade Value (₹)</th>
-              <th className="py-2.5 px-3 font-semibold text-right">Realized P&amp;L</th>
-              <th className="py-2.5 px-3 font-semibold">Notes / Reason</th>
-              <th className="py-2.5 px-3 font-semibold text-center">Status</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {filteredTransactions.length === 0 ? (
-              <tr>
-                <td colSpan={9} className="py-10 text-center text-slate-400 font-sans">
-                  No tradebook transactions match the current filter.
-                </td>
-              </tr>
-            ) : (
-              filteredTransactions.map((t) => {
-                const isBuy = t.type === 'BUY';
-                const isAdd = t.type === 'ADD LOT';
-                const isSell = t.type === 'SELL' || t.type === 'TRIM';
-                const isGold = t.ticker === 'GOLDBEES' || t.assetClass === 'GOLDBEES';
+      {/* Transactions Table & Mobile Stacked Cards */}
+      <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+        {/* Mobile Stacked Cards (Visible on Phones & Tablets < md) */}
+        <div className="block md:hidden divide-y divide-slate-100 p-3 space-y-2.5">
+          {filteredTransactions.length === 0 ? (
+            <div className="py-8 text-center text-slate-400 font-sans text-xs">
+              No tradebook transactions match the current filter.
+            </div>
+          ) : (
+            filteredTransactions.map((t) => {
+              const isBuy = t.type === 'BUY';
+              const isAdd = t.type === 'ADD LOT';
+              const isSell = t.type === 'SELL' || t.type === 'TRIM';
+              const isGold = t.ticker === 'GOLDBEES' || t.assetClass === 'GOLDBEES';
 
-                return (
-                  <tr key={t.id} className="hover:bg-slate-50/70 transition-colors">
-                    <td className="py-2.5 px-3 text-slate-700 whitespace-nowrap">{t.date}</td>
-                    <td className="py-2.5 px-3">
-                      {isBuy && (
-                        <span className="px-2 py-0.5 rounded-sm bg-emerald-100 text-emerald-800 text-[10px] font-bold">
-                          BUY
-                        </span>
-                      )}
-                      {isAdd && (
-                        <span className="px-2 py-0.5 rounded-sm bg-blue-100 text-blue-800 text-[10px] font-bold">
-                          +ADD LOT
-                        </span>
-                      )}
-                      {isSell && (
-                        <span className="px-2 py-0.5 rounded-sm bg-rose-100 text-rose-800 text-[10px] font-bold">
-                          SELL / EXIT
-                        </span>
-                      )}
-                    </td>
-                    <td className="py-2.5 px-3">
-                      <div className="flex items-center gap-1.5">
-                        <span className="font-bold text-slate-900">{t.ticker}</span>
+              return (
+                <div
+                  key={t.id}
+                  className="p-3.5 rounded-xl border border-slate-200 bg-white space-y-2 font-mono text-xs shadow-2xs"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="font-bold text-slate-950 font-sans text-sm">{t.ticker}</span>
+                        {isBuy && (
+                          <span className="px-2 py-0.5 rounded-sm bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                            BUY
+                          </span>
+                        )}
+                        {isAdd && (
+                          <span className="px-2 py-0.5 rounded-sm bg-blue-100 text-blue-800 text-[10px] font-bold">
+                            +ADD LOT
+                          </span>
+                        )}
+                        {isSell && (
+                          <span className="px-2 py-0.5 rounded-sm bg-rose-100 text-rose-800 text-[10px] font-bold">
+                            SELL / EXIT
+                          </span>
+                        )}
                         {isGold && (
                           <span className="px-1 py-0.2 bg-amber-100 text-amber-900 text-[9px] rounded-xs font-sans">
                             SAFE HAVEN
                           </span>
                         )}
                       </div>
-                      <div className="text-[10px] text-slate-400 font-sans truncate max-w-[160px]">{t.name}</div>
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-bold text-slate-900">{t.quantity}</td>
-                    <td className="py-2.5 px-3 text-right text-slate-700">₹{t.price.toFixed(2)}</td>
-                    <td className="py-2.5 px-3 text-right font-semibold text-slate-900">
-                      ₹{Math.round(t.tradeValue).toLocaleString('en-IN')}
-                    </td>
-                    <td className="py-2.5 px-3 text-right">
-                      {t.realizedPnL !== undefined ? (
-                        <div>
-                          <span className={`font-bold ${t.realizedPnL >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
-                            {t.realizedPnL >= 0 ? '+' : ''}₹{Math.round(t.realizedPnL).toLocaleString('en-IN')}
+                      <div className="text-[10px] text-slate-400 font-sans truncate max-w-[190px]">{t.name}</div>
+                    </div>
+
+                    <div className="text-right text-slate-500 text-[11px] font-mono">
+                      {t.date}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-100 text-xs">
+                    <div>
+                      <span className="text-[10px] text-slate-400 font-sans uppercase">Qty &amp; Price</span>
+                      <div className="font-bold text-slate-900">
+                        {t.quantity} shares <span className="font-normal text-slate-500">@ ₹{t.price.toFixed(2)}</span>
+                      </div>
+                    </div>
+
+                    <div className="text-right">
+                      <span className="text-[10px] text-slate-400 font-sans uppercase">Trade Value</span>
+                      <div className="font-bold text-slate-950">
+                        ₹{Math.round(t.tradeValue).toLocaleString('en-IN')}
+                      </div>
+                    </div>
+                  </div>
+
+                  {t.realizedPnL !== undefined && (
+                    <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-xs">
+                      <span className="text-slate-500 text-[11px] font-sans">Realized P&amp;L:</span>
+                      <div className="text-right">
+                        <span className={`font-bold ${t.realizedPnL >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                          {t.realizedPnL >= 0 ? '+' : ''}₹{Math.round(t.realizedPnL).toLocaleString('en-IN')}
+                        </span>
+                        {t.realizedPnLPct !== undefined && (
+                          <span className={`ml-1 text-[10px] ${t.realizedPnL >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
+                            ({t.realizedPnL >= 0 ? '+' : ''}{t.realizedPnLPct.toFixed(1)}%)
                           </span>
-                          {t.realizedPnLPct !== undefined && (
-                            <span
-                              className={`ml-1 text-[10px] ${
-                                t.realizedPnL >= 0 ? 'text-emerald-600' : 'text-rose-600'
-                              }`}
-                            >
-                              ({t.realizedPnL >= 0 ? '+' : ''}
-                              {t.realizedPnLPct.toFixed(1)}%)
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-[11px]">
+                    <span className="text-slate-500 font-sans italic truncate max-w-[200px]">
+                      {t.reason || (isBuy ? 'Initial Position Entry' : 'Manual Add')}
+                    </span>
+                    <span
+                      className={`px-1.5 py-0.5 rounded-sm text-[10px] font-sans font-semibold shrink-0 ${
+                        t.status === 'ACTIVE LOT'
+                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                          : 'bg-purple-50 text-purple-700 border border-purple-200'
+                      }`}
+                    >
+                      {t.status}
+                    </span>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        {/* Desktop Table (Hidden on Mobile, Visible on md+) */}
+        <div className="hidden md:block overflow-x-auto">
+          <table className="w-full text-left border-collapse text-xs font-mono">
+            <thead>
+              <tr className="bg-slate-50/90 border-b border-slate-200 text-slate-500 text-[11px] uppercase tracking-wider">
+                <th className="py-2.5 px-3 font-semibold">Date</th>
+                <th className="py-2.5 px-3 font-semibold">Type</th>
+                <th className="py-2.5 px-3 font-semibold">Ticker &amp; Instrument</th>
+                <th className="py-2.5 px-3 font-semibold text-right">Shares</th>
+                <th className="py-2.5 px-3 font-semibold text-right">Price (₹)</th>
+                <th className="py-2.5 px-3 font-semibold text-right">Trade Value (₹)</th>
+                <th className="py-2.5 px-3 font-semibold text-right">Realized P&amp;L</th>
+                <th className="py-2.5 px-3 font-semibold">Notes / Reason</th>
+                <th className="py-2.5 px-3 font-semibold text-center">Status</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {filteredTransactions.length === 0 ? (
+                <tr>
+                  <td colSpan={9} className="py-10 text-center text-slate-400 font-sans">
+                    No tradebook transactions match the current filter.
+                  </td>
+                </tr>
+              ) : (
+                filteredTransactions.map((t) => {
+                  const isBuy = t.type === 'BUY';
+                  const isAdd = t.type === 'ADD LOT';
+                  const isSell = t.type === 'SELL' || t.type === 'TRIM';
+                  const isGold = t.ticker === 'GOLDBEES' || t.assetClass === 'GOLDBEES';
+
+                  return (
+                    <tr key={t.id} className="hover:bg-slate-50/70 transition-colors">
+                      <td className="py-2.5 px-3 text-slate-700 whitespace-nowrap">{t.date}</td>
+                      <td className="py-2.5 px-3">
+                        {isBuy && (
+                          <span className="px-2 py-0.5 rounded-sm bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                            BUY
+                          </span>
+                        )}
+                        {isAdd && (
+                          <span className="px-2 py-0.5 rounded-sm bg-blue-100 text-blue-800 text-[10px] font-bold">
+                            +ADD LOT
+                          </span>
+                        )}
+                        {isSell && (
+                          <span className="px-2 py-0.5 rounded-sm bg-rose-100 text-rose-800 text-[10px] font-bold">
+                            SELL / EXIT
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-bold text-slate-900">{t.ticker}</span>
+                          {isGold && (
+                            <span className="px-1 py-0.2 bg-amber-100 text-amber-900 text-[9px] rounded-xs font-sans">
+                              SAFE HAVEN
                             </span>
                           )}
                         </div>
-                      ) : (
-                        <span className="text-slate-300">-</span>
-                      )}
-                    </td>
-                    <td className="py-2.5 px-3 text-slate-600 font-sans text-[11px]">
-                      {t.reason || (isBuy ? 'Initial Position Entry' : 'Manual Add')}
-                    </td>
-                    <td className="py-2.5 px-3 text-center">
-                      <span
-                        className={`px-1.5 py-0.5 rounded-sm text-[10px] font-sans font-semibold ${
-                          t.status === 'ACTIVE LOT'
-                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                            : 'bg-purple-50 text-purple-700 border border-purple-200'
-                        }`}
-                      >
-                        {t.status}
-                      </span>
-                    </td>
-                  </tr>
-                );
-              })
-            )}
-          </tbody>
-        </table>
+                        <div className="text-[10px] text-slate-400 font-sans truncate max-w-[160px]">{t.name}</div>
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-bold text-slate-900">{t.quantity}</td>
+                      <td className="py-2.5 px-3 text-right text-slate-700">₹{t.price.toFixed(2)}</td>
+                      <td className="py-2.5 px-3 text-right font-semibold text-slate-900">
+                        ₹{Math.round(t.tradeValue).toLocaleString('en-IN')}
+                      </td>
+                      <td className="py-2.5 px-3 text-right">
+                        {t.realizedPnL !== undefined ? (
+                          <div>
+                            <span className={`font-bold ${t.realizedPnL >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                              {t.realizedPnL >= 0 ? '+' : ''}₹{Math.round(t.realizedPnL).toLocaleString('en-IN')}
+                            </span>
+                            {t.realizedPnLPct !== undefined && (
+                              <span
+                                className={`ml-1 text-[10px] ${
+                                  t.realizedPnL >= 0 ? 'text-emerald-600' : 'text-rose-600'
+                                }`}
+                              >
+                                ({t.realizedPnL >= 0 ? '+' : ''}
+                                {t.realizedPnLPct.toFixed(1)}%)
+                              </span>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="text-slate-300">-</span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 text-slate-600 font-sans text-[11px]">
+                        {t.reason || (isBuy ? 'Initial Position Entry' : 'Manual Add')}
+                      </td>
+                      <td className="py-2.5 px-3 text-center">
+                        <span
+                          className={`px-1.5 py-0.5 rounded-sm text-[10px] font-sans font-semibold ${
+                            t.status === 'ACTIVE LOT'
+                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                              : 'bg-purple-50 text-purple-700 border border-purple-200'
+                          }`}
+                        >
+                          {t.status}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
   );

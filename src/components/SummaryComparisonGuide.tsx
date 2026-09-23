@@ -18,11 +18,19 @@ import {
   Info,
 } from 'lucide-react';
 
-export const SummaryComparisonGuide: React.FC = () => {
-  const [isOpen, setIsOpen] = useState(false);
+interface SummaryComparisonGuideProps {
+  defaultOpen?: boolean;
+  className?: string;
+}
+
+export const SummaryComparisonGuide: React.FC<SummaryComparisonGuideProps> = ({
+  defaultOpen = false,
+  className = '',
+}) => {
+  const [isOpen, setIsOpen] = useState(defaultOpen);
 
   return (
-    <div className="bg-white text-slate-900 rounded-2xl shadow-xs border border-slate-200/90 p-4 transition-all">
+    <div className={`bg-white text-slate-900 rounded-2xl shadow-xs border border-slate-200/90 p-4 transition-all ${className}`}>
       <div className="flex items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <div className="p-2 rounded-xl bg-indigo-50 text-indigo-700 border border-indigo-100 shrink-0">

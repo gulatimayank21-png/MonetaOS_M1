@@ -9,7 +9,6 @@ import { applyStrategyToPortfolio } from './utils/portfolioStrategyManager';
 import { Header } from './components/Header';
 import { DataFreshnessBar } from './components/DataFreshnessBar';
 import { IndexSelectorBar } from './components/IndexSelectorBar';
-import { SummaryComparisonGuide } from './components/SummaryComparisonGuide';
 import { CircuitBreakersCard } from './components/CircuitBreakersCard';
 import { MetricCards } from './components/MetricCards';
 import { IntersectionVennView } from './components/IntersectionVennView';
@@ -581,7 +580,7 @@ export default function App() {
   }, [dbSync, handleSyncLiveQuotes]);
 
   return (
-    <div className="min-h-screen bg-slate-50/60 text-slate-900 flex flex-col antialiased selection:bg-emerald-100 selection:text-emerald-900">
+    <div className="min-h-screen bg-slate-50/60 text-slate-900 flex flex-col antialiased selection:bg-emerald-100 selection:text-emerald-900 overflow-x-hidden w-full max-w-full">
       {/* App Header with Shared Global Navigation */}
       <Header
         activeView={activeView}
@@ -635,8 +634,6 @@ export default function App() {
             ledger={ledger}
             onUpdateLedger={handleUpdateLedger}
             universeStocks={allStocks}
-            onRefreshQuotes={handleRecomputeLatestDB}
-            isSyncingQuotes={isSyncingLive}
             onNavigateToCockpit={() => setActiveView('cockpit')}
           />
         )}
@@ -655,19 +652,6 @@ export default function App() {
         {/* VIEW 3 / Discovery: Momentum Universe Screener & Multi-Timeframe Ranking */}
         {activeView === 'universe' && (
           <>
-            {/* Real Data Fetch & Computation Status Bar */}
-            <DataFreshnessBar
-              dataFetchInfo={dataFetchInfo}
-              isComputing={isSyncingLive || dbSync.status === 'downloading' || isRefreshing}
-              onRefreshLive={handleRecomputeLatestDB}
-              activeConstituentsCount={rawStocks.length}
-              dbVersion={dbSync.dbStats?.version || dbSync.latestReleaseVersion}
-              dbSyncStatus={dbSync.status}
-              dbSyncProgress={dbSync.progress}
-              dbSyncMessage={dbSync.progressMessage}
-              deltaSyncCount={dbSync.deltaSync?.syncedCount}
-            />
-
             {/* Target Universe Index Selector */}
             <IndexSelectorBar
               selectedIndex={selectedIndex}
@@ -675,9 +659,6 @@ export default function App() {
               stockCount={rawStocks.length}
               winnerCount={overlappingWinners.length}
             />
-
-            {/* Quant Philosophy & Timeframe Guide (Collapsible) */}
-            <SummaryComparisonGuide />
 
             {/* Macro Circuit Breakers Live Status Card - Visible at all times */}
             <CircuitBreakersCard
@@ -728,13 +709,26 @@ export default function App() {
       </main>
 
       {/* Footer */}
-      <footer className="border-t border-slate-200 bg-white py-4 mt-8">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
-          <div>
-            <strong>Nifty 500 Multi-Timeframe Momentum Quant Strategy</strong> • Based on relative strength persistence &amp; 52-week high breakout dynamics.
-          </div>
-          <div className="text-[11px] text-slate-400">
-            Rule-Based Systematic Investing • Not Financial Advice
+      <footer className="border-t border-slate-200 bg-white py-6 mt-10">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-4">
+          {/* Exchange & Database Setup Specification Bar */}
+          <DataFreshnessBar
+            dataFetchInfo={dataFetchInfo}
+            activeConstituentsCount={rawStocks.length}
+            dbVersion={dbSync.dbStats?.version || dbSync.latestReleaseVersion}
+            dbSyncStatus={dbSync.status}
+            dbSyncProgress={dbSync.progress}
+            dbSyncMessage={dbSync.progressMessage}
+            deltaSyncCount={dbSync.deltaSync?.syncedCount}
+          />
+
+          <div className="flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500 pt-2 border-t border-slate-100">
+            <div>
+              <strong>Nifty 500 Multi-Timeframe Momentum Quant Strategy</strong> • Based on relative strength persistence &amp; 52-week high breakout dynamics.
+            </div>
+            <div className="text-[11px] text-slate-400">
+              Rule-Based Systematic Investing • Not Financial Advice
+            </div>
           </div>
         </div>
       </footer>

@@ -129,45 +129,75 @@ export const Header: React.FC<HeaderProps> = ({
 
   return (
     <header className="border-b border-slate-200/90 bg-white/95 backdrop-blur-md sticky top-0 z-30 shadow-xs">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 sm:py-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-        {/* Brand & Prominent Identity */}
-        <div className="flex items-center gap-3.5 min-w-0">
-          <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-gradient-to-br from-slate-950 via-slate-900 to-slate-800 text-white flex items-center justify-center shadow-lg ring-1 ring-slate-700/60 shrink-0 relative group">
-            <TrendingUp className="w-6 h-6 sm:w-7 sm:h-7 text-emerald-400 transition-transform group-hover:scale-110" />
-            <span className="absolute -top-1 -right-1 flex h-3 w-3">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-              <span className="relative inline-flex rounded-full h-3 w-3 bg-emerald-500 ring-2 ring-white"></span>
-            </span>
-          </div>
-
-          <div className="min-w-0">
-            <div className="flex items-baseline gap-2">
-              <span className="text-2xl sm:text-3xl font-black tracking-tight text-slate-950 font-sans">
-                MONETA
-              </span>
-              <span className="px-2 py-0.5 rounded-lg bg-slate-950 text-emerald-400 text-xs sm:text-sm font-black tracking-wider font-mono shadow-xs border border-slate-800">
-                OS
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3 sm:py-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 sm:gap-4">
+        {/* Top Header Row on Mobile: Brand on left, Tools & Telemetry on right */}
+        <div className="flex items-center justify-between w-full lg:w-auto min-w-0">
+          {/* Brand & Prominent Identity */}
+          <div className="flex items-center gap-2.5 sm:gap-3.5 min-w-0">
+            <div className="w-10 h-10 sm:w-14 sm:h-14 rounded-2xl bg-gradient-to-br from-slate-950 via-slate-900 to-slate-800 text-white flex items-center justify-center shadow-md sm:shadow-lg ring-1 ring-slate-700/60 shrink-0 relative group">
+              <TrendingUp className="w-5 h-5 sm:w-7 sm:h-7 text-emerald-400 transition-transform group-hover:scale-110" />
+              <span className="absolute -top-1 -right-1 flex h-2.5 w-2.5 sm:h-3 sm:w-3">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                <span className="relative inline-flex rounded-full h-2.5 w-2.5 sm:h-3 sm:w-3 bg-emerald-500 ring-2 ring-white"></span>
               </span>
             </div>
+
+            <div className="min-w-0">
+              <div className="flex items-baseline gap-1.5 sm:gap-2">
+                <span className="text-xl sm:text-3xl font-black tracking-tight text-slate-950 font-sans">
+                  MONETA
+                </span>
+                <span className="px-1.5 sm:px-2 py-0.5 rounded-md sm:rounded-lg bg-slate-950 text-emerald-400 text-[10px] sm:text-sm font-black tracking-wider font-mono shadow-xs border border-slate-800">
+                  OS
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Right Controls on Mobile (Telemetry Pill & Strategy Tools) */}
+          <div className="flex items-center gap-1.5 sm:gap-2 lg:hidden shrink-0">
+            <div
+              className="flex items-center gap-1.5 bg-slate-50 hover:bg-slate-100 px-2 py-1 rounded-xl border border-slate-200 text-[10px] sm:text-xs transition-colors shadow-2xs"
+              title={`EOD Ingestion Cadence: 6:30 PM IST • Last synced: ${formatShortTime(syncStatus?.lastSuccessfulSync)}`}
+            >
+              <span className="flex h-1.5 w-1.5 relative shrink-0">
+                <span className={`animate-ping absolute inline-flex h-full w-full rounded-full ${isFailed ? 'bg-amber-400' : 'bg-emerald-400'} opacity-75`}></span>
+                <span className={`relative inline-flex rounded-full h-1.5 w-1.5 ${isFailed ? 'bg-amber-500' : 'bg-emerald-500'}`}></span>
+              </span>
+              <span className="font-mono text-slate-900 font-bold">6:30 PM</span>
+            </div>
+
+            <button
+              id="btn-tools-menu-mobile"
+              onClick={() => setIsToolsOpen((prev) => !prev)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-xs font-semibold bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 shadow-xs cursor-pointer"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5 text-slate-600" />
+              <span>Tools</span>
+            </button>
           </div>
         </div>
 
-        {/* Shared Global Navigation Tabs */}
+        {/* Shared Global Navigation Tabs (Full-width 3-tab segment on mobile, standard on desktop) */}
         {onChangeView && (
-          <nav className="flex items-center p-1 bg-slate-100/90 rounded-2xl border border-slate-200/80 shadow-xs shrink-0">
+          <nav className="flex items-center p-1 bg-slate-100/90 rounded-2xl border border-slate-200/80 shadow-xs w-full lg:w-auto max-w-full min-w-0">
             <button
               id="nav-portfolio-ledger"
               onClick={() => onChangeView('ledger')}
-              className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${
+              className={`flex-1 min-w-0 lg:flex-initial flex items-center justify-center gap-1 sm:gap-2 px-1.5 sm:px-3.5 py-1.5 sm:py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                 activeView === 'ledger'
                   ? 'bg-white text-slate-950 shadow-sm ring-1 ring-slate-200/80'
                   : 'text-slate-600 hover:text-slate-900 hover:bg-white/50'
               }`}
             >
-              <Briefcase className={`w-3.5 h-3.5 ${activeView === 'ledger' ? 'text-emerald-600' : 'text-slate-500'}`} />
-              <span>Portfolio Ledger</span>
+              <Briefcase className={`w-3.5 h-3.5 shrink-0 ${activeView === 'ledger' ? 'text-emerald-600' : 'text-slate-500'}`} />
+              <div className="flex flex-col items-start leading-[1.15] min-w-0 text-left">
+                <span className="text-[10px] font-bold sm:hidden tracking-tight">Portfolio</span>
+                <span className="text-[10px] font-bold sm:hidden tracking-tight">Ledger</span>
+                <span className="hidden sm:inline text-xs font-bold">Portfolio Ledger</span>
+              </div>
               <span
-                className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono font-bold ${
+                className={`px-1.5 py-0.2 rounded-full text-[9px] sm:text-[10px] font-mono font-bold shrink-0 ${
                   activeView === 'ledger' ? 'bg-slate-900 text-white' : 'bg-slate-200 text-slate-700'
                 }`}
               >
@@ -178,36 +208,44 @@ export const Header: React.FC<HeaderProps> = ({
             <button
               id="nav-strategy-cockpit"
               onClick={() => onChangeView('cockpit')}
-              className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${
+              className={`flex-1 min-w-0 lg:flex-initial flex items-center justify-center gap-1 sm:gap-2 px-1.5 sm:px-3.5 py-1.5 sm:py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                 activeView === 'cockpit'
                   ? 'bg-slate-900 text-white shadow-sm'
                   : 'text-slate-600 hover:text-slate-900 hover:bg-white/50'
               }`}
             >
-              <Activity className={`w-3.5 h-3.5 ${activeView === 'cockpit' ? 'text-emerald-400' : 'text-slate-500'}`} />
-              <span>Strategy Cockpit</span>
+              <Activity className={`w-3.5 h-3.5 shrink-0 ${activeView === 'cockpit' ? 'text-emerald-400' : 'text-slate-500'}`} />
+              <div className="flex flex-col items-start leading-[1.15] min-w-0 text-left">
+                <span className="text-[10px] font-bold sm:hidden tracking-tight">Strategy</span>
+                <span className="text-[10px] font-bold sm:hidden tracking-tight">Cockpit</span>
+                <span className="hidden sm:inline text-xs font-bold">Strategy Cockpit</span>
+              </div>
               <span
-                className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono font-bold ${
+                className={`px-1.5 py-0.2 rounded-full text-[9px] sm:text-[10px] font-mono font-bold shrink-0 ${
                   activeView === 'cockpit' ? 'bg-emerald-950 text-emerald-300' : 'bg-slate-200 text-slate-700'
                 }`}
               >
-                Wed Rebalance
+                Wed
               </span>
             </button>
 
             <button
               id="nav-momentum-universe"
               onClick={() => onChangeView('universe')}
-              className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${
+              className={`flex-1 min-w-0 lg:flex-initial flex items-center justify-center gap-1 sm:gap-2 px-1.5 sm:px-3.5 py-1.5 sm:py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                 activeView === 'universe'
                   ? 'bg-white text-slate-950 shadow-sm ring-1 ring-slate-200/80'
                   : 'text-slate-600 hover:text-slate-900 hover:bg-white/50'
               }`}
             >
-              <TrendingUp className={`w-3.5 h-3.5 ${activeView === 'universe' ? 'text-emerald-600' : 'text-slate-500'}`} />
-              <span>Momentum Universe</span>
+              <TrendingUp className={`w-3.5 h-3.5 shrink-0 ${activeView === 'universe' ? 'text-emerald-600' : 'text-slate-500'}`} />
+              <div className="flex flex-col items-start leading-[1.15] min-w-0 text-left">
+                <span className="text-[10px] font-bold sm:hidden tracking-tight">Momentum</span>
+                <span className="text-[10px] font-bold sm:hidden tracking-tight">Universe</span>
+                <span className="hidden sm:inline text-xs font-bold">Momentum Universe</span>
+              </div>
               <span
-                className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono font-bold ${
+                className={`px-1.5 py-0.2 rounded-full text-[9px] sm:text-[10px] font-mono font-bold shrink-0 ${
                   activeView === 'universe' ? 'bg-emerald-100 text-emerald-900' : 'bg-slate-200 text-slate-700'
                 }`}
               >
@@ -217,40 +255,22 @@ export const Header: React.FC<HeaderProps> = ({
           </nav>
         )}
 
-        {/* Top-Right Stack: Telemetry Pill on top, Tools Dropdown right below */}
-        <div className="flex flex-col items-start lg:items-end justify-center gap-1.5 shrink-0">
-          {/* Top Row: Condensed Sync Information & Icon-Only Sync Button */}
-          <div className="flex items-center gap-2 bg-slate-50/90 hover:bg-slate-100/80 px-2.5 py-1 rounded-xl border border-slate-200/80 text-xs transition-colors">
-            <div className="flex items-center gap-2">
-              <span className="flex h-2 w-2 relative shrink-0">
-                <span className={`animate-ping absolute inline-flex h-full w-full rounded-full ${isFailed ? 'bg-amber-400' : 'bg-emerald-400'} opacity-75`}></span>
-                <span className={`relative inline-flex rounded-full h-2 w-2 ${isFailed ? 'bg-amber-500' : 'bg-emerald-500'}`}></span>
-              </span>
+        {/* Top-Right Stack (Desktop): Telemetry Pill on top, Tools Dropdown right below */}
+        <div className="hidden lg:flex flex-col items-end justify-center gap-1.5 shrink-0">
+          {/* Top Row: Condensed Auto-Refreshed Data Status Pill */}
+          <div
+            className="flex items-center gap-2 bg-slate-50/90 hover:bg-slate-100 px-2.5 py-1 rounded-xl border border-slate-200/80 text-xs transition-colors shadow-2xs"
+            title={`EOD Ingestion Cadence: 6:30 PM IST • Last synced: ${formatShortTime(syncStatus?.lastSuccessfulSync)}`}
+          >
+            <span className="flex h-2 w-2 relative shrink-0">
+              <span className={`animate-ping absolute inline-flex h-full w-full rounded-full ${isFailed ? 'bg-amber-400' : 'bg-emerald-400'} opacity-75`}></span>
+              <span className={`relative inline-flex rounded-full h-2 w-2 ${isFailed ? 'bg-amber-500' : 'bg-emerald-500'}`}></span>
+            </span>
 
-              <div className="flex items-center gap-1.5 text-slate-600 text-[11px]">
-                <Globe className="w-3 h-3 text-slate-400 shrink-0" />
-                <span className="text-slate-500">Auto-Refreshed:</span>
-                <span className="font-mono text-slate-800 font-semibold">
-                  {formatShortTime(syncStatus?.lastSuccessfulSync)}
-                </span>
-              </div>
+            <div className="flex items-center gap-1.5 text-[11px]">
+              <span className="text-slate-500 font-medium">EOD Sync</span>
+              <span className="font-mono text-slate-900 font-bold">6:30 PM IST</span>
             </div>
-
-            <div className="h-3.5 w-[1px] bg-slate-200" />
-
-            {/* Icon-Only Force Sync Button */}
-            {onForceSyncExchange && (
-              <button
-                id="btn-force-sync-exchange"
-                onClick={onForceSyncExchange}
-                disabled={isSyncingLive}
-                className="p-1 rounded-md bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white shadow-2xs transition-colors disabled:opacity-50 cursor-pointer flex items-center justify-center"
-                title="Force sync prices with Exchange"
-                aria-label="Force sync prices with Exchange"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${isSyncingLive ? 'animate-spin text-white' : 'text-white'}`} />
-              </button>
-            )}
           </div>
 
           {/* Bottom Row: Strategy Tools Dropdown */}

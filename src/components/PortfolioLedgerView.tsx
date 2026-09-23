@@ -59,8 +59,6 @@ interface PortfolioLedgerViewProps {
   ledger: PortfolioLedgerState;
   onUpdateLedger: (updated: PortfolioLedgerState) => void;
   universeStocks: StockRecord[];
-  onRefreshQuotes?: () => void;
-  isSyncingQuotes?: boolean;
   onNavigateToCockpit?: () => void;
 }
 
@@ -68,8 +66,6 @@ export const PortfolioLedgerView: React.FC<PortfolioLedgerViewProps> = ({
   ledger,
   onUpdateLedger,
   universeStocks,
-  onRefreshQuotes,
-  isSyncingQuotes = false,
   onNavigateToCockpit,
 }) => {
   // Navigation View Tab: Holdings vs Tradebook vs Closed
@@ -615,69 +611,57 @@ export const PortfolioLedgerView: React.FC<PortfolioLedgerViewProps> = ({
       )}
 
       {/* 2. NAVIGATION SUB-TABS & GLOBAL ACTIONS */}
-      <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 bg-white p-3.5 rounded-2xl border border-slate-200/90 shadow-xs">
-        {/* Navigation Tabs */}
-        <div className="flex items-center gap-1.5 bg-slate-100/90 p-1 rounded-xl text-xs font-semibold self-start sm:self-auto">
+      <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3 bg-white p-3 sm:p-3.5 rounded-2xl border border-slate-200/90 shadow-xs">
+        {/* Navigation Tabs (Full width on small screens) */}
+        <div className="grid grid-cols-3 sm:flex items-center gap-1 sm:gap-1.5 bg-slate-100/90 p-1 rounded-xl text-xs font-semibold w-full lg:w-auto">
           <button
             onClick={() => setActiveLedgerTab('HOLDINGS')}
-            className={`flex items-center gap-2 px-3.5 py-2 rounded-lg transition-all cursor-pointer ${
+            className={`flex items-center justify-center gap-1.5 sm:gap-2 px-2.5 sm:px-3.5 py-2 rounded-lg transition-all cursor-pointer text-center ${
               activeLedgerTab === 'HOLDINGS'
                 ? 'bg-white text-slate-950 font-bold shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            <Briefcase className="w-3.5 h-3.5 text-emerald-600" />
-            <span>Active Holdings ({ledger.holdings.length})</span>
+            <Briefcase className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+            <span className="truncate">Holdings ({ledger.holdings.length})</span>
           </button>
 
           <button
             onClick={() => setActiveLedgerTab('TRADEBOOK')}
-            className={`flex items-center gap-2 px-3.5 py-2 rounded-lg transition-all cursor-pointer ${
+            className={`flex items-center justify-center gap-1.5 sm:gap-2 px-2.5 sm:px-3.5 py-2 rounded-lg transition-all cursor-pointer text-center ${
               activeLedgerTab === 'TRADEBOOK'
                 ? 'bg-white text-slate-950 font-bold shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            <BookOpen className="w-3.5 h-3.5 text-blue-600" />
-            <span>Full Tradebook &amp; Lots</span>
+            <BookOpen className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+            <span className="truncate">Tradebook</span>
           </button>
 
           <button
             onClick={() => setActiveLedgerTab('CLOSED')}
-            className={`flex items-center gap-2 px-3.5 py-2 rounded-lg transition-all cursor-pointer ${
+            className={`flex items-center justify-center gap-1.5 sm:gap-2 px-2.5 sm:px-3.5 py-2 rounded-lg transition-all cursor-pointer text-center ${
               activeLedgerTab === 'CLOSED'
                 ? 'bg-white text-slate-950 font-bold shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            <History className="w-3.5 h-3.5 text-purple-600" />
-            <span>Realized Closed Trades ({ledger.closedPositions.length})</span>
+            <History className="w-3.5 h-3.5 text-purple-600 shrink-0" />
+            <span className="truncate">Closed ({ledger.closedPositions.length})</span>
           </button>
         </div>
 
         {/* Global Action Toolbar */}
-        <div className="flex items-center gap-2 self-end sm:self-auto flex-wrap">
+        <div className="flex items-center gap-2 flex-wrap justify-between sm:justify-end">
           {/* Adjust Capital & SIP */}
           <button
             onClick={() => setIsCapitalModalOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100 transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100 transition-colors cursor-pointer flex-1 sm:flex-none justify-center"
             title="Customize starting base, deposit monthly SIP tranches, or reset cash reserve"
           >
             <DollarSign className="w-3.5 h-3.5 text-emerald-700" />
             <span>Adjust Capital</span>
           </button>
-
-          {onRefreshQuotes && (
-            <button
-              onClick={onRefreshQuotes}
-              disabled={isSyncingQuotes}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200 transition-colors cursor-pointer disabled:opacity-50"
-              title="Sync latest live market quotes"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${isSyncingQuotes ? 'animate-spin text-emerald-600' : 'text-slate-500'}`} />
-              <span className="hidden md:inline">Sync CMP</span>
-            </button>
-          )}
 
           {/* Export Tradebook CSV */}
           <button
@@ -686,7 +670,7 @@ export const PortfolioLedgerView: React.FC<PortfolioLedgerViewProps> = ({
             title="Download complete transaction history to CSV"
           >
             <Download className="w-3.5 h-3.5 text-emerald-600" />
-            <span className="hidden md:inline">Tradebook CSV</span>
+            <span className="hidden sm:inline">CSV</span>
           </button>
 
           {/* Backup & Restore JSON */}
@@ -696,7 +680,7 @@ export const PortfolioLedgerView: React.FC<PortfolioLedgerViewProps> = ({
             title="Backup or restore portfolio ledger state via JSON file"
           >
             <FileText className="w-3.5 h-3.5 text-blue-600" />
-            <span className="hidden md:inline">Backup / Restore</span>
+            <span className="hidden sm:inline">Backup</span>
           </button>
 
           {/* Reset / Clear All Transactions */}
@@ -709,13 +693,13 @@ export const PortfolioLedgerView: React.FC<PortfolioLedgerViewProps> = ({
             title="Clear all transactions and wipe dummy/mock records to start completely clean"
           >
             <Trash2 className="w-3.5 h-3.5 text-rose-600" />
-            <span className="hidden lg:inline">Clear Ledger</span>
+            <span className="hidden lg:inline">Clear</span>
           </button>
 
           <button
             id="btn-add-manual-position"
             onClick={() => setIsAddModalOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-slate-900 text-white hover:bg-slate-800 active:bg-slate-950 transition-colors shadow-xs cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-slate-900 text-white hover:bg-slate-800 active:bg-slate-950 transition-colors shadow-xs cursor-pointer flex-1 sm:flex-none justify-center"
           >
             <PlusCircle className="w-4 h-4 text-emerald-400" />
             <span>Add Position</span>
@@ -746,51 +730,114 @@ export const PortfolioLedgerView: React.FC<PortfolioLedgerViewProps> = ({
               </div>
             </div>
           </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="bg-slate-50/80 border-b border-slate-200 text-slate-500 font-mono text-[11px] uppercase tracking-wider">
-                  <th className="py-2.5 px-4 font-semibold">Ticker</th>
-                  <th className="py-2.5 px-3 font-semibold">Entry Date</th>
-                  <th className="py-2.5 px-3 font-semibold">Exit Date</th>
-                  <th className="py-2.5 px-3 font-semibold text-right">Holding Days</th>
-                  <th className="py-2.5 px-3 font-semibold text-right">Qty</th>
-                  <th className="py-2.5 px-3 font-semibold text-right">Buy Price</th>
-                  <th className="py-2.5 px-3 font-semibold text-right">Sell Price</th>
-                  <th className="py-2.5 px-3 font-semibold text-right">Realized P/L</th>
-                  <th className="py-2.5 px-4 font-semibold">Exit Reason</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 font-mono">
-                {ledger.closedPositions.length === 0 ? (
-                  <tr>
-                    <td colSpan={9} className="py-8 text-center text-slate-400 font-sans">
-                      No closed positions yet. Exited trades will appear here with FIFO accounting.
-                    </td>
+          <div>
+            {/* Mobile Cards for Closed Trades */}
+            <div className="block md:hidden divide-y divide-slate-100 p-3 space-y-2.5">
+              {ledger.closedPositions.length === 0 ? (
+                <div className="py-8 text-center text-slate-400 font-sans text-xs">
+                  No closed positions yet. Exited trades will appear here with FIFO accounting.
+                </div>
+              ) : (
+                ledger.closedPositions.map((c) => {
+                  const isWin = c.realizedPnL >= 0;
+                  return (
+                    <div
+                      key={c.id}
+                      className="p-3.5 rounded-xl border border-slate-200 bg-white space-y-2 font-mono text-xs shadow-2xs"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="font-bold text-slate-950 font-sans text-sm">{c.ticker}</div>
+                          <div className="text-[10px] text-slate-500 font-sans">
+                            {c.entryDate} → {c.exitDate} ({c.holdingPeriodDays ?? c.holdingDays ?? 0}d)
+                          </div>
+                        </div>
+                        <div className="text-right">
+                          <span
+                            className={`px-2 py-0.5 rounded-md font-bold text-xs ${
+                              isWin ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'
+                            }`}
+                          >
+                            {isWin ? '+' : ''}₹{Math.round(c.realizedPnL).toLocaleString('en-IN')}
+                          </span>
+                          <div className={`text-[10px] font-bold ${isWin ? 'text-emerald-700' : 'text-rose-700'}`}>
+                            {isWin ? '+' : ''}{c.realizedPnLPct.toFixed(1)}%
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-100 text-xs">
+                        <div>
+                          <span className="text-[10px] text-slate-400 font-sans uppercase">Shares Exited</span>
+                          <div className="font-bold text-slate-900">{c.quantity} shares</div>
+                        </div>
+                        <div className="text-right">
+                          <span className="text-[10px] text-slate-400 font-sans uppercase">Buy → Sell Price</span>
+                          <div className="font-bold text-slate-900">
+                            ₹{(c.entryPrice ?? c.buyPrice ?? 0).toFixed(2)} → ₹{(c.exitPrice ?? c.sellPrice ?? 0).toFixed(2)}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] font-sans">
+                        <span className="text-slate-400">Exit Reason:</span>
+                        <span className="px-2 py-0.5 rounded-sm bg-slate-100 text-slate-700 font-medium">
+                          {c.exitReason}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {/* Desktop Table for Closed Trades */}
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-50/80 border-b border-slate-200 text-slate-500 font-mono text-[11px] uppercase tracking-wider">
+                    <th className="py-2.5 px-4 font-semibold">Ticker</th>
+                    <th className="py-2.5 px-3 font-semibold">Entry Date</th>
+                    <th className="py-2.5 px-3 font-semibold">Exit Date</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Holding Days</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Qty</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Buy Price</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Sell Price</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Realized P/L</th>
+                    <th className="py-2.5 px-4 font-semibold">Exit Reason</th>
                   </tr>
-                ) : (
-                  ledger.closedPositions.map((c) => {
-                    const isWin = c.realizedPnL >= 0;
-                    return (
-                      <tr key={c.id} className="hover:bg-slate-50/80">
-                        <td className="py-2.5 px-4 font-bold text-slate-900">{c.ticker}</td>
-                        <td className="py-2.5 px-3 text-slate-600">{c.entryDate}</td>
-                        <td className="py-2.5 px-3 text-slate-600">{c.exitDate}</td>
-                        <td className="py-2.5 px-3 text-right text-slate-500">{c.holdingPeriodDays}d</td>
-                        <td className="py-2.5 px-3 text-right font-semibold text-slate-900">{c.quantity}</td>
-                        <td className="py-2.5 px-3 text-right text-slate-600">₹{c.entryPrice.toFixed(2)}</td>
-                        <td className="py-2.5 px-3 text-right text-slate-600">₹{c.exitPrice.toFixed(2)}</td>
-                        <td className={`py-2.5 px-3 text-right font-bold ${isWin ? 'text-purple-700' : 'text-rose-700'}`}>
-                          {isWin ? '+' : ''}₹{c.realizedPnL.toFixed(2)} ({isWin ? '+' : ''}
-                          {c.realizedPnLPct.toFixed(1)}%)
-                        </td>
-                        <td className="py-2.5 px-4 text-slate-600 font-sans">{c.exitReason}</td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-slate-100 font-mono">
+                  {ledger.closedPositions.length === 0 ? (
+                    <tr>
+                      <td colSpan={9} className="py-8 text-center text-slate-400 font-sans">
+                        No closed positions yet. Exited trades will appear here with FIFO accounting.
+                      </td>
+                    </tr>
+                  ) : (
+                    ledger.closedPositions.map((c) => {
+                      const isWin = c.realizedPnL >= 0;
+                      return (
+                        <tr key={c.id} className="hover:bg-slate-50/80">
+                          <td className="py-2.5 px-4 font-bold text-slate-900">{c.ticker}</td>
+                          <td className="py-2.5 px-3 text-slate-600">{c.entryDate}</td>
+                          <td className="py-2.5 px-3 text-slate-600">{c.exitDate}</td>
+                          <td className="py-2.5 px-3 text-right text-slate-500">{c.holdingPeriodDays ?? c.holdingDays}d</td>
+                          <td className="py-2.5 px-3 text-right font-semibold text-slate-900">{c.quantity}</td>
+                          <td className="py-2.5 px-3 text-right text-slate-600">₹{(c.entryPrice ?? c.buyPrice ?? 0).toFixed(2)}</td>
+                          <td className="py-2.5 px-3 text-right text-slate-600">₹{(c.exitPrice ?? c.sellPrice ?? 0).toFixed(2)}</td>
+                          <td className={`py-2.5 px-3 text-right font-bold ${isWin ? 'text-purple-700' : 'text-rose-700'}`}>
+                            {isWin ? '+' : ''}₹{c.realizedPnL.toFixed(2)} ({isWin ? '+' : ''}
+                            {c.realizedPnLPct.toFixed(1)}%)
+                          </td>
+                          <td className="py-2.5 px-4 text-slate-600 font-sans">{c.exitReason}</td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       ) : (
@@ -890,8 +937,222 @@ export const PortfolioLedgerView: React.FC<PortfolioLedgerViewProps> = ({
             </div>
           </div>
 
-        {/* Table of Active Holdings */}
-        <div className="overflow-x-auto">
+        {/* Mobile Holdings Stacked Cards (Visible on Phones and Tablets < md) */}
+        <div className="block md:hidden divide-y divide-slate-100 p-3 space-y-3">
+          {processedHoldings.length === 0 ? (
+            <div className="py-12 text-center px-4">
+              <div className="max-w-md mx-auto space-y-3">
+                <div className="w-12 h-12 rounded-2xl bg-emerald-50 text-emerald-600 border border-emerald-200 flex items-center justify-center mx-auto shadow-xs">
+                  <Briefcase className="w-6 h-6 text-emerald-600" />
+                </div>
+                <h4 className="font-bold text-slate-900 text-sm">
+                  Clean Portfolio Ledger
+                </h4>
+                <p className="text-xs text-slate-500">
+                  {searchQuery
+                    ? 'No holdings match your current search query.'
+                    : 'Zero false or dummy transactions recorded. Record your actual entry trades or customize starting base.'}
+                </p>
+                <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+                  <button
+                    onClick={() => setIsAddModalOpen(true)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-slate-900 text-white shadow-xs"
+                  >
+                    <PlusCircle className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>Add Position</span>
+                  </button>
+                  <button
+                    onClick={() => setIsCapitalModalOpen(true)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-50 text-emerald-800 border border-emerald-200"
+                  >
+                    <DollarSign className="w-3.5 h-3.5 text-emerald-700" />
+                    <span>Adjust Capital</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : (
+            processedHoldings.map((h) => {
+              const isGold = h.assetClass === 'GOLDBEES' || h.ticker === 'GOLDBEES';
+              const isGain = h.unrealizedPnL >= 0;
+              const isDayGain = h.dayChangePct >= 0;
+              const isLotsExpanded = expandedLotIds.has(h.id);
+              const lotCount = h.lots && h.lots.length > 0 ? h.lots.length : 1;
+
+              return (
+                <div
+                  key={h.id}
+                  className={`p-3.5 rounded-2xl border transition-all ${
+                    isLotsExpanded ? 'bg-slate-50/80 border-slate-300' : 'bg-white border-slate-200 shadow-2xs'
+                  }`}
+                >
+                  {/* Top Header: Ticker, Badges, and Lot Pill */}
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <div
+                        className={`w-8 h-8 rounded-xl flex items-center justify-center text-xs font-black shrink-0 ${
+                          isGold
+                            ? 'bg-amber-100 text-amber-900 border border-amber-300'
+                            : 'bg-slate-900 text-white'
+                        }`}
+                      >
+                        {isGold ? <Shield className="w-4 h-4" /> : h.ticker.substring(0, 2)}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="font-bold text-slate-950 font-mono text-sm">{h.ticker}</span>
+                          {isGold ? (
+                            <span className="px-1.5 py-0.2 rounded-sm bg-amber-100 text-amber-900 text-[9px] font-bold font-mono">
+                              SAFE HAVEN
+                            </span>
+                          ) : (
+                            <span className="px-1.5 py-0.2 rounded-sm bg-slate-100 text-slate-600 text-[9px] font-mono">
+                              EQUITY
+                            </span>
+                          )}
+                          <button
+                            onClick={() => toggleLotExpansion(h.id)}
+                            className="px-1.5 py-0.2 rounded-sm bg-blue-50 hover:bg-blue-100 text-blue-700 text-[9px] font-mono font-semibold flex items-center gap-0.5 border border-blue-200/60"
+                          >
+                            <Layers className="w-2.5 h-2.5" />
+                            <span>{lotCount} lot{lotCount > 1 ? 's' : ''}</span>
+                          </button>
+                        </div>
+                        <div className="text-[11px] text-slate-500 font-sans truncate max-w-[190px]">
+                          {h.name} {h.sector ? `• ${h.sector}` : ''}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Day change badge */}
+                    <span
+                      className={`px-2 py-0.5 rounded-md font-mono text-[11px] font-bold shrink-0 ${
+                        isDayGain ? 'text-emerald-800 bg-emerald-100/80' : 'text-rose-800 bg-rose-100/80'
+                      }`}
+                    >
+                      {isDayGain ? '+' : ''}{h.dayChangePct.toFixed(1)}%
+                    </span>
+                  </div>
+
+                  {/* Middle Metrics: 2x2 Grid */}
+                  <div className="grid grid-cols-2 gap-2 mt-3 pt-2.5 border-t border-slate-100 text-xs font-mono">
+                    <div>
+                      <span className="text-[10px] text-slate-400 font-sans uppercase">Shares &amp; Avg Cost</span>
+                      <div className="font-bold text-slate-900">
+                        {h.quantity} shares <span className="font-normal text-slate-500">@ ₹{h.avgCostPrice.toFixed(2)}</span>
+                      </div>
+                    </div>
+                    <div className="text-right">
+                      <span className="text-[10px] text-slate-400 font-sans uppercase">CMP &amp; Valuation</span>
+                      <div className="font-bold text-slate-950">
+                        ₹{h.currentPrice.toFixed(2)}{' '}
+                        <span className="font-normal text-slate-500 text-[11px]">
+                          (₹{Math.round(h.currentValue).toLocaleString('en-IN')})
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Allocation and Unrealized P/L */}
+                  <div className="mt-2.5 pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
+                    <div className="flex-1 max-w-[140px]">
+                      <div className="flex items-center justify-between text-[10px] text-slate-500 font-sans mb-1">
+                        <span>Weight:</span>
+                        <span className="font-bold text-slate-900 font-mono">{h.allocationPct.toFixed(1)}%</span>
+                      </div>
+                      <div className="w-full bg-slate-100 h-1.5 rounded-full overflow-hidden">
+                        <div
+                          className={`h-full rounded-full ${isGold ? 'bg-amber-400' : 'bg-emerald-500'}`}
+                          style={{ width: `${Math.min(100, h.allocationPct * 4)}%` }}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="text-right font-mono">
+                      <div className={`font-black text-sm ${isGain ? 'text-emerald-700' : 'text-rose-700'}`}>
+                        {isGain ? '+' : ''}₹{Math.round(h.unrealizedPnL).toLocaleString('en-IN')}
+                      </div>
+                      <div className={`text-[10px] font-bold ${isGain ? 'text-emerald-600' : 'text-rose-600'}`}>
+                        {isGain ? '+' : ''}{h.unrealizedPnLPct.toFixed(1)}% P&amp;L
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Actions Toolbar on Mobile */}
+                  <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2">
+                    <button
+                      onClick={() => toggleLotExpansion(h.id)}
+                      className="text-[11px] font-semibold text-slate-600 hover:text-slate-900 flex items-center gap-1 cursor-pointer"
+                    >
+                      {isLotsExpanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                      <span>{isLotsExpanded ? 'Hide Lots' : `Lots (${lotCount})`}</span>
+                    </button>
+
+                    <div className="flex items-center gap-1.5 font-sans">
+                      <button
+                        onClick={() => {
+                          setAddLotModalPosition(h);
+                          setLotQty('20');
+                          setLotPrice(String(h.currentPrice));
+                          setLotDate(new Date().toISOString().split('T')[0]);
+                        }}
+                        className="px-2.5 py-1 rounded-lg text-xs font-bold bg-emerald-50 text-emerald-800 border border-emerald-200"
+                      >
+                        +Lot
+                      </button>
+                      <button
+                        onClick={() => {
+                          setSellModalPosition(h);
+                          setSellQty(String(h.quantity));
+                          setSellPrice(String(h.currentPrice));
+                          setSellExitReason('Rebalance Exit');
+                        }}
+                        className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-100 text-slate-700"
+                      >
+                        Sell
+                      </button>
+                      <button
+                        onClick={() => setEditPositionModalPosition(h)}
+                        className="p-1 rounded-lg text-slate-500 hover:text-blue-700 hover:bg-blue-50"
+                        title="Edit position"
+                      >
+                        <Edit2 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        onClick={() => handleDeletePosition(h)}
+                        className="p-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50"
+                        title="Delete position"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Expanded Lot Drawer on Mobile */}
+                  {isLotsExpanded && (
+                    <div className="mt-3 pt-3 border-t border-slate-200 bg-slate-50 -mx-3.5 -mb-3.5 p-3 rounded-b-2xl">
+                      <HoldingsLotDrawer
+                        position={h}
+                        onAddLot={(pos) => {
+                          setAddLotModalPosition(pos);
+                          setLotQty('20');
+                          setLotPrice(String(pos.currentPrice));
+                          setLotDate(new Date().toISOString().split('T')[0]);
+                        }}
+                        onEditLot={handleEditLot}
+                        onDeleteLot={handleDeleteLot}
+                        onOpenEditModal={(pos) => setEditPositionModalPosition(pos)}
+                      />
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        {/* Desktop Table of Active Holdings (Hidden on Mobile, Visible on md+) */}
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left border-collapse text-xs">
             <thead>
               <tr className="bg-slate-50/80 border-b border-slate-200 text-slate-500 font-mono text-[11px] uppercase tracking-wider">
@@ -1333,64 +1594,127 @@ export const PortfolioLedgerView: React.FC<PortfolioLedgerViewProps> = ({
         </div>
 
         {isRealizedLedgerExpanded && (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="bg-slate-50/80 border-b border-slate-200 text-slate-500 font-mono text-[11px] uppercase tracking-wider">
-                  <th className="py-2.5 px-4 font-semibold">Ticker</th>
-                  <th className="py-2.5 px-3 font-semibold">Entry Date</th>
-                  <th className="py-2.5 px-3 font-semibold">Exit Date</th>
-                  <th className="py-2.5 px-3 font-semibold text-right">Holding Days</th>
-                  <th className="py-2.5 px-3 font-semibold text-right">Qty</th>
-                  <th className="py-2.5 px-3 font-semibold text-right">Buy Price</th>
-                  <th className="py-2.5 px-3 font-semibold text-right">Sell Price</th>
-                  <th className="py-2.5 px-3 font-semibold text-right">Realized P/L</th>
-                  <th className="py-2.5 px-4 font-semibold">Exit Reason</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 font-mono">
-                {ledger.closedPositions.length === 0 ? (
-                  <tr>
-                    <td colSpan={9} className="py-8 text-center text-slate-400 font-sans">
-                      No closed positions yet. Exited trades will appear here with FIFO accounting.
-                    </td>
-                  </tr>
-                ) : (
-                  ledger.closedPositions.map((c) => {
-                    const isWin = c.realizedPnL >= 0;
-                    return (
-                      <tr key={c.id} className="hover:bg-slate-50/50 transition-colors">
-                        <td className="py-3 px-4 font-bold text-slate-900">{c.ticker}</td>
-                        <td className="py-3 px-3 text-slate-600">{c.entryDate}</td>
-                        <td className="py-3 px-3 text-slate-600">{c.exitDate}</td>
-                        <td className="py-3 px-3 text-right text-slate-700">{c.holdingDays}d</td>
-                        <td className="py-3 px-3 text-right text-slate-900 font-bold">{c.quantity}</td>
-                        <td className="py-3 px-3 text-right text-slate-600">₹{c.buyPrice.toFixed(2)}</td>
-                        <td className="py-3 px-3 text-right text-slate-900 font-bold">₹{c.sellPrice.toFixed(2)}</td>
-                        <td className="py-3 px-3 text-right">
-                          <span className={`font-bold ${isWin ? 'text-emerald-700' : 'text-rose-700'}`}>
-                            {isWin ? '+' : ''}₹{Math.round(c.realizedPnL).toLocaleString('en-IN')}
-                          </span>
+          <div>
+            {/* Mobile Cards for Realized Closed Positions */}
+            <div className="block md:hidden divide-y divide-slate-100 p-3 space-y-2.5">
+              {ledger.closedPositions.length === 0 ? (
+                <div className="py-8 text-center text-slate-400 font-sans text-xs">
+                  No closed positions yet. Exited trades will appear here with FIFO accounting.
+                </div>
+              ) : (
+                ledger.closedPositions.map((c) => {
+                  const isWin = c.realizedPnL >= 0;
+                  return (
+                    <div
+                      key={c.id}
+                      className="p-3.5 rounded-xl border border-slate-200 bg-white space-y-2 font-mono text-xs shadow-2xs"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="font-bold text-slate-950 font-sans text-sm">{c.ticker}</div>
+                          <div className="text-[10px] text-slate-500 font-sans">
+                            {c.entryDate} → {c.exitDate} ({c.holdingDays ?? c.holdingPeriodDays ?? 0}d)
+                          </div>
+                        </div>
+                        <div className="text-right">
                           <span
-                            className={`ml-1 text-[10px] ${
-                              isWin ? 'text-emerald-600' : 'text-rose-600'
+                            className={`px-2 py-0.5 rounded-md font-bold text-xs ${
+                              isWin ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'
                             }`}
                           >
-                            ({isWin ? '+' : ''}
-                            {c.realizedPnLPct.toFixed(1)}%)
+                            {isWin ? '+' : ''}₹{Math.round(c.realizedPnL).toLocaleString('en-IN')}
                           </span>
-                        </td>
-                        <td className="py-3 px-4">
-                          <span className="px-2 py-0.5 rounded-sm bg-slate-100 text-slate-700 text-[10px] font-sans font-medium">
-                            {c.exitReason}
-                          </span>
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
+                          <div className={`text-[10px] font-bold ${isWin ? 'text-emerald-700' : 'text-rose-700'}`}>
+                            {isWin ? '+' : ''}{c.realizedPnLPct.toFixed(1)}%
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-100 text-xs">
+                        <div>
+                          <span className="text-[10px] text-slate-400 font-sans uppercase">Shares Exited</span>
+                          <div className="font-bold text-slate-900">{c.quantity} shares</div>
+                        </div>
+                        <div className="text-right">
+                          <span className="text-[10px] text-slate-400 font-sans uppercase">Buy → Sell</span>
+                          <div className="font-bold text-slate-900">
+                            ₹{(c.buyPrice ?? c.entryPrice ?? 0).toFixed(2)} → ₹{(c.sellPrice ?? c.exitPrice ?? 0).toFixed(2)}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] font-sans">
+                        <span className="text-slate-400">Exit Reason:</span>
+                        <span className="px-2 py-0.5 rounded-sm bg-slate-100 text-slate-700 font-medium">
+                          {c.exitReason}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {/* Desktop Table */}
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-50/80 border-b border-slate-200 text-slate-500 font-mono text-[11px] uppercase tracking-wider">
+                    <th className="py-2.5 px-4 font-semibold">Ticker</th>
+                    <th className="py-2.5 px-3 font-semibold">Entry Date</th>
+                    <th className="py-2.5 px-3 font-semibold">Exit Date</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Holding Days</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Qty</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Buy Price</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Sell Price</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Realized P/L</th>
+                    <th className="py-2.5 px-4 font-semibold">Exit Reason</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 font-mono">
+                  {ledger.closedPositions.length === 0 ? (
+                    <tr>
+                      <td colSpan={9} className="py-8 text-center text-slate-400 font-sans">
+                        No closed positions yet. Exited trades will appear here with FIFO accounting.
+                      </td>
+                    </tr>
+                  ) : (
+                    ledger.closedPositions.map((c) => {
+                      const isWin = c.realizedPnL >= 0;
+                      return (
+                        <tr key={c.id} className="hover:bg-slate-50/50 transition-colors">
+                          <td className="py-3 px-4 font-bold text-slate-900">{c.ticker}</td>
+                          <td className="py-3 px-3 text-slate-600">{c.entryDate}</td>
+                          <td className="py-3 px-3 text-slate-600">{c.exitDate}</td>
+                          <td className="py-3 px-3 text-right text-slate-700">{c.holdingDays}d</td>
+                          <td className="py-3 px-3 text-right text-slate-900 font-bold">{c.quantity}</td>
+                          <td className="py-3 px-3 text-right text-slate-600">₹{c.buyPrice.toFixed(2)}</td>
+                          <td className="py-3 px-3 text-right text-slate-900 font-bold">₹{c.sellPrice.toFixed(2)}</td>
+                          <td className="py-3 px-3 text-right">
+                            <span className={`font-bold ${isWin ? 'text-emerald-700' : 'text-rose-700'}`}>
+                              {isWin ? '+' : ''}₹{Math.round(c.realizedPnL).toLocaleString('en-IN')}
+                            </span>
+                            <span
+                              className={`ml-1 text-[10px] ${
+                                isWin ? 'text-emerald-600' : 'text-rose-600'
+                              }`}
+                            >
+                              ({isWin ? '+' : ''}
+                              {c.realizedPnLPct.toFixed(1)}%)
+                            </span>
+                          </td>
+                          <td className="py-3 px-4">
+                            <span className="px-2 py-0.5 rounded-sm bg-slate-100 text-slate-700 text-[10px] font-sans font-medium">
+                              {c.exitReason}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
       </div>
