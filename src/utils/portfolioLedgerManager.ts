@@ -1,4 +1,5 @@
-import { StockRecord } from '../types';
+import { FilterSettings, StockRecord } from '../types';
+import { evaluateUniverseMomentum } from './quantEngine';
 
 export interface HoldingLot {
   id: string;
@@ -81,14 +82,20 @@ export interface StagingRebalanceOrder {
 
 const LEDGER_STORAGE_KEY = 'moneta_portfolio_ledger_v1';
 const STAGING_STORAGE_KEY = 'moneta_staging_rebalance_orders_v1';
+const STAGING_STORAGE_PREFIX_V2 = 'moneta_staging_rebalance_orders_v2_';
+
+function getStagingStorageKey(portfolioId?: string): string {
+  return portfolioId ? `${STAGING_STORAGE_PREFIX_V2}${portfolioId}` : STAGING_STORAGE_KEY;
+}
 
 /**
- * Load persisted staging orders from localStorage
+ * Load persisted staging orders from localStorage (portfolio-scoped when portfolioId is provided)
  */
-export function loadStagingOrders(): StagingRebalanceOrder[] | null {
+export function loadStagingOrders(portfolioId?: string): StagingRebalanceOrder[] | null {
   if (typeof localStorage === 'undefined') return null;
   try {
-    const raw = localStorage.getItem(STAGING_STORAGE_KEY);
+    const key = getStagingStorageKey(portfolioId);
+    const raw = localStorage.getItem(key);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed)) {
@@ -103,7 +110,7 @@ export function loadStagingOrders(): StagingRebalanceOrder[] | null {
             (!o.createdAt || o.createdAt === '')
         );
       if (isLegacyTestData) {
-        clearStagingOrders();
+        clearStagingOrders(portfolioId);
         return null;
       }
       return parsed;
@@ -115,23 +122,28 @@ export function loadStagingOrders(): StagingRebalanceOrder[] | null {
 }
 
 /**
- * Persist staging orders to localStorage
+ * Persist staging orders to localStorage (portfolio-scoped when portfolioId is provided)
  */
-export function saveStagingOrders(orders: StagingRebalanceOrder[]): void {
+export function saveStagingOrders(orders: StagingRebalanceOrder[], portfolioId?: string): void {
   if (typeof localStorage === 'undefined') return;
   try {
-    localStorage.setItem(STAGING_STORAGE_KEY, JSON.stringify(orders));
+    localStorage.setItem(getStagingStorageKey(portfolioId), JSON.stringify(orders));
   } catch (err) {
     console.error('Failed to save staging orders to localStorage', err);
   }
 }
 
 /**
- * Clear staging orders from localStorage and all portfolio staging caches
+ * Clear staging orders from localStorage (specific portfolio if provided, otherwise all staging caches)
  */
-export function clearStagingOrders(): void {
+export function clearStagingOrders(portfolioId?: string): void {
   if (typeof localStorage === 'undefined') return;
   try {
+    if (portfolioId) {
+      localStorage.removeItem(getStagingStorageKey(portfolioId));
+      localStorage.removeItem(STAGING_STORAGE_KEY);
+      return;
+    }
     localStorage.removeItem(STAGING_STORAGE_KEY);
     const keysToRemove: string[] = [];
     for (let i = 0; i < localStorage.length; i++) {
@@ -151,6 +163,7 @@ export interface RebalanceOptions {
   additionalCapital?: number;
   isFirstWednesdaySIP?: boolean;
   starterCapital?: number;
+  universeFilters?: Partial<FilterSettings>;
 }
 
 /**
@@ -183,27 +196,52 @@ export function generateRebalanceOrders(
 
   const isDefensiveCash = options.isDefensiveCash ?? false;
   const isFirstWed = options.isFirstWednesdaySIP ?? false;
-  const monthlySIP = options.additionalCapital ?? 25000;
-  const starterCap = options.starterCapital ?? monthlySIP ?? 25000;
+  const additionalCap = Math.max(0, options.additionalCapital ?? (isFirstWed ? 25000 : 0));
+  const starterCap = options.starterCapital ?? (additionalCap > 0 ? additionalCap : 25000);
 
+  // Build consistent live price map from universe so valuation, sells, trims, and buys use identical CMPs
+  const universePriceMap = new Map<string, number>();
+  universeStocks.forEach((s) => {
+    const liveCmp = s.cmp || s.lastClose || 0;
+    if (liveCmp > 0) {
+      universePriceMap.set(s.ticker.toUpperCase(), liveCmp);
+    }
+  });
+
+  const getHoldingCmp = (h: HoldingPosition): number => {
+    return universePriceMap.get(h.ticker.toUpperCase()) || h.currentPrice || h.avgCostPrice || 0;
+  };
+
+  const getTargetCmp = (
+    t: { stock: StockRecord },
+    held?: HoldingPosition
+  ): number => {
+    return (
+      t.stock.cmp ||
+      t.stock.lastClose ||
+      universePriceMap.get(t.stock.ticker.toUpperCase()) ||
+      held?.currentPrice ||
+      held?.avgCostPrice ||
+      0
+    );
+  };
+
+  const availableCash = Math.max(0, ledger.availableCash || 0);
   const holdingsVal = ledger.holdings.reduce(
-    (acc, h) => acc + h.quantity * (h.currentPrice || h.avgCostPrice),
+    (acc, h) => acc + h.quantity * getHoldingCmp(h),
     0
   );
-  const currentPortfolioEquity = holdingsVal + (ledger.availableCash || 0);
+  const currentPortfolioEquity = holdingsVal + availableCash;
   const isStarterPortfolio = currentPortfolioEquity <= 0 && ledger.holdings.length === 0;
 
   // Compute effective capital base to allocate
   let effectivePortfolioEquity: number;
   if (isStarterPortfolio) {
-    // Unstarted / zero portfolio -> Use starter capital target (e.g. ₹25,000 SIP or custom starting capital)
+    // Unstarted / zero portfolio -> Use user-specified starting capital target
     effectivePortfolioEquity = starterCap;
-  } else if (isFirstWed) {
-    // First Wednesday of the month -> Existing equity + new monthly SIP injection
-    effectivePortfolioEquity = currentPortfolioEquity + monthlySIP;
   } else {
-    // Regular Wednesday -> Current active equity + any additional capital
-    effectivePortfolioEquity = currentPortfolioEquity + (options.additionalCapital || 0);
+    // Existing portfolio -> Rebalance existing equity + any explicit additional capital user chose to invest
+    effectivePortfolioEquity = currentPortfolioEquity + additionalCap;
   }
 
   if (effectivePortfolioEquity <= 0) {
@@ -226,17 +264,21 @@ export function generateRebalanceOrders(
   // =========================================================================
   // DEFENSIVE REGIME (Macro Circuit Breaker Triggered)
   // Single-stock equity purchases are strictly locked out (0% equity allocation).
-  // 100% of capital / monthly SIP / starter tranche is preserved in GOLDBEES.
+  // 100% of liquidated equity + available cash + new capital is preserved in GOLDBEES.
   // =========================================================================
   if (isDefensiveCash) {
     const goldStock = universeStocks.find((s) => s.ticker.toUpperCase() === 'GOLDBEES');
     const goldPrice = goldStock?.cmp || goldStock?.lastClose || 126.5;
 
+    let equityLiquidationProceeds = 0;
+
     // 1. If user has active equity holdings, signal complete liquidation to safe haven
     if (ledger.holdings.length > 0) {
       ledger.holdings.forEach((h) => {
-        if (h.assetClass === 'GOLDBEES' || h.ticker === 'GOLDBEES') return;
-        const cmp = h.currentPrice || h.avgCostPrice;
+        if (h.assetClass === 'GOLDBEES' || h.ticker.toUpperCase() === 'GOLDBEES') return;
+        const cmp = getHoldingCmp(h);
+        const proceeds = h.quantity * cmp;
+        equityLiquidationProceeds += proceeds;
         orders.push({
           id: `order_exit_defensive_${h.ticker}_${Date.now()}`,
           ticker: h.ticker,
@@ -249,7 +291,7 @@ export function generateRebalanceOrders(
           targetAllocationPct: 0,
           estimatedPrice: cmp,
           executionPrice: cmp,
-          orderValue: h.quantity * cmp,
+          orderValue: proceeds,
           status: 'Pending Confirmation',
           failureReason: 'None',
           selected: true,
@@ -259,14 +301,17 @@ export function generateRebalanceOrders(
       });
     }
 
-    // 2. Route 100% of effective capital pool into GOLDBEES
-    const currentGoldHolding = ledger.holdings.find((h) => h.ticker === 'GOLDBEES' || h.assetClass === 'GOLDBEES');
+    // 2. Route strictly affordable available cash + new capital + liquidation proceeds into GOLDBEES
+    const currentGoldHolding = ledger.holdings.find(
+      (h) => h.ticker.toUpperCase() === 'GOLDBEES' || h.assetClass === 'GOLDBEES'
+    );
     const curGoldQty = currentGoldHolding ? currentGoldHolding.quantity : 0;
-    const targetGoldCapital = effectivePortfolioEquity;
-    const targetGoldShares = Math.max(1, Math.floor(targetGoldCapital / goldPrice));
-    const deltaGold = targetGoldShares - curGoldQty;
+    const goldBuyBudget = isStarterPortfolio
+      ? effectivePortfolioEquity
+      : availableCash + additionalCap + equityLiquidationProceeds;
+    const deltaGold = goldPrice > 0 ? Math.floor(goldBuyBudget / goldPrice) : 0;
 
-    if (deltaGold > 0) {
+    if (deltaGold >= 1) {
       orders.push({
         id: `order_gold_park_${Date.now()}`,
         ticker: 'GOLDBEES',
@@ -274,7 +319,7 @@ export function generateRebalanceOrders(
         assetClass: 'GOLDBEES',
         signalType: 'PARK TO GOLDBEES',
         currentQty: curGoldQty,
-        targetQty: targetGoldShares,
+        targetQty: curGoldQty + deltaGold,
         deltaQty: deltaGold,
         targetAllocationPct: 100,
         estimatedPrice: goldPrice,
@@ -284,10 +329,10 @@ export function generateRebalanceOrders(
         failureReason: 'None',
         selected: true,
         notes: isStarterPortfolio
-          ? `Macro Circuit Breaker Active: 100% of ₹${Math.round(targetGoldCapital).toLocaleString('en-IN')} starter capital protected in GOLDBEES`
-          : isFirstWed
-          ? `Macro Circuit Breaker Active: 100% of monthly SIP (+₹${Math.round(monthlySIP).toLocaleString('en-IN')}) routed to GOLDBEES`
-          : 'Macro Circuit Breaker Active: 100% capital preserved in GOLDBEES safe haven',
+          ? `Macro Circuit Breaker Active: 100% of ₹${Math.round(goldBuyBudget).toLocaleString('en-IN')} starter capital protected in GOLDBEES`
+          : additionalCap > 0
+          ? `Macro Circuit Breaker Active: Existing equity + ₹${Math.round(additionalCap).toLocaleString('en-IN')} new capital routed to GOLDBEES`
+          : 'Macro Circuit Breaker Active: 100% existing portfolio capital preserved in GOLDBEES safe haven',
         createdAt: nowStr,
       });
     }
@@ -297,20 +342,52 @@ export function generateRebalanceOrders(
 
   // =========================================================================
   // NORMAL EQUITIES REGIME (All Macro Circuit Breakers Clear)
+  // Self-funding cash-conserving rebalance:
+  //   Total Buys <= availableCash + additionalCap + Sell Proceeds + Trim Proceeds
   // =========================================================================
 
-  // 1. If user already has holdings, check Retention Buffer (Top 35) & Weight Rebalancing
+  // Evaluate strictly against the hard-filtered Momentum Universe (1M ∩ 3M ∩ 1Y + 52W High gatekeeper).
+  // Disqualified stocks receive rank = null and are NEVER retained under the Top 35 buffer.
+  const universeEval = evaluateUniverseMomentum(universeStocks, options.universeFilters);
+  const qualifiedPoolSize = universeEval.rankedStocks.length;
+
+  // Phase 1: Classify existing holdings — emit disqualified & >#35 exits first and isolate retained capital
+  // Retained holdings (qualified Rank #11-#35 buffer & unsold GOLDBEES) are NOT sold, so their capital
+  // must NOT be double-counted in the Top 10 allocation pool.
+  let top10HeldValue = 0;
+  let sellProceeds = 0;
+
   if (!isStarterPortfolio && ledger.holdings.length > 0) {
     ledger.holdings.forEach((h) => {
-      if (h.assetClass === 'GOLDBEES' || h.ticker === 'GOLDBEES') return;
-
       const upperTicker = h.ticker.toUpperCase();
-      const universeRank = universeStocks.findIndex((s) => s.ticker.toUpperCase() === upperTicker) + 1;
-      const target = targetMap.get(upperTicker);
+      if (h.assetClass === 'GOLDBEES' || upperTicker === 'GOLDBEES') {
+        // Retained defensive asset — excluded from Top 10 equity budget
+        return;
+      }
 
-      if (universeRank > 35 || universeRank === 0) {
-        // Breached Retention Buffer -> Complete Exit
-        const cmp = h.currentPrice || h.avgCostPrice;
+      const target = targetMap.get(upperTicker);
+      if (target) {
+        const cmp = getTargetCmp(target, h);
+        top10HeldValue += h.quantity * cmp;
+        return;
+      }
+
+      const rankInfo = universeEval.rankByTicker.get(upperTicker);
+      const qualifiedRank = rankInfo?.rank ?? null;
+
+      if (qualifiedRank === null || qualifiedRank > 35) {
+        // Either dropped out of the Momentum Universe (failed hard gatekeeper) OR slipped > Rank #35 among qualified stocks
+        const cmp = getHoldingCmp(h);
+        const proceeds = h.quantity * cmp;
+        sellProceeds += proceeds;
+
+        const exitNote =
+          qualifiedRank === null
+            ? rankInfo?.disqualificationReason
+              ? `Exited Momentum Universe (${rankInfo.disqualificationReason})`
+              : 'Exited Momentum Universe (No longer qualifies in Nifty 500 filter)'
+            : `Rank dropped to #${qualifiedRank} of ${qualifiedPoolSize} (Below Top 35 buffer)`;
+
         orders.push({
           id: `order_exit_${h.ticker}_${Date.now()}`,
           ticker: h.ticker,
@@ -323,89 +400,291 @@ export function generateRebalanceOrders(
           targetAllocationPct: 0,
           estimatedPrice: cmp,
           executionPrice: cmp,
-          orderValue: h.quantity * cmp,
+          orderValue: proceeds,
           status: 'Pending Confirmation',
           failureReason: 'None',
           selected: true,
-          notes: `Rank dropped to #${universeRank > 0 ? universeRank : '500+'} (Below Top 35 buffer)`,
+          notes: exitNote,
           createdAt: nowStr,
         });
-      } else if (target) {
-        // Stock is held and in Top 10: Check if weight needs rebalancing with new equity
-        const cmp = target.stock.cmp || h.currentPrice;
-        const targetCapital = effectivePortfolioEquity * (target.targetWeightPct / 100);
-        const targetShares = Math.max(1, Math.floor(targetCapital / cmp));
-        const delta = targetShares - h.quantity;
-
-        if (Math.abs(delta) >= 1) {
-          const noteText = isFirstWed && delta > 0
-            ? `1st Wed SIP Ingestion (+₹${monthlySIP.toLocaleString('en-IN')}) • Scale to ${target.targetWeightPct}%`
-            : delta > 0
-            ? `Top 10 Rank #${target.rank} (Scale Up to ${target.targetWeightPct}%)`
-            : `Top 10 Rank #${target.rank} (Trim to ${target.targetWeightPct}% Cap)`;
-
-          orders.push({
-            id: `order_rebalance_${h.ticker}_${Date.now()}`,
-            ticker: h.ticker,
-            name: h.name,
-            assetClass: 'EQUITY',
-            signalType: 'REBALANCE WEIGHT',
-            currentQty: h.quantity,
-            targetQty: targetShares,
-            deltaQty: delta,
-            targetAllocationPct: target.targetWeightPct,
-            estimatedPrice: cmp,
-            executionPrice: cmp,
-            orderValue: Math.abs(delta) * cmp,
-            status: 'Pending Confirmation',
-            failureReason: 'None',
-            selected: true,
-            notes: noteText,
-            createdAt: nowStr,
-          });
-        }
       }
+      // Else: 1 <= qualifiedRank <= 35 inside the qualified Momentum Universe -> HOLD, no order
     });
   }
 
-  // 2. Check Top 10 target stocks that are NOT currently held -> Signal BUY
-  targetStockWeights.forEach((t) => {
+  // Exact equity pool available exclusively for Top 10 target positions
+  const allocatableTop10Equity = isStarterPortfolio
+    ? effectivePortfolioEquity
+    : Math.max(0, top10HeldValue + sellProceeds + availableCash + additionalCap);
+
+  // Phase 2: Affordability-aware weight normalization for Top 10 targets
+  // Never force-buy 1 share of an expensive stock (e.g. ₹23,000+) whose single-share price
+  // exceeds its target allocation slot; redistribute its weight across affordable leaders (<= 25% cap).
+  const rawTotalWeightPct = targetStockWeights.reduce(
+    (sum, t) => sum + Math.max(0, t.targetWeightPct),
+    0
+  );
+  const targetWeightBudgetPct = Math.min(100, rawTotalWeightPct);
+
+  const computeEffectiveWeights = (
+    subset: Array<{ stock: StockRecord; rank: number; targetWeightPct: number }>
+  ): Map<string, number> => {
+    const result = new Map<string, number>();
+    if (subset.length === 0 || targetWeightBudgetPct <= 0) return result;
+
+    const subsetRawSum = subset.reduce((s, t) => s + Math.max(0, t.targetWeightPct), 0);
+    if (subsetRawSum <= 0) return result;
+
+    const shouldRedistribute =
+      subset.length < targetStockWeights.length || rawTotalWeightPct > 100;
+
+    const items = subset.map((t) => ({
+      ticker: t.stock.ticker.toUpperCase(),
+      cap: Math.max(25, t.targetWeightPct),
+      weight: shouldRedistribute
+        ? (Math.max(0, t.targetWeightPct) / subsetRawSum) * targetWeightBudgetPct
+        : Math.max(0, t.targetWeightPct),
+    }));
+
+    // Iteratively redistribute any weight exceeding the 25% single-stock cap
+    for (let iter = 0; iter < items.length; iter++) {
+      let excess = 0;
+      let uncappedSum = 0;
+      items.forEach((w) => {
+        if (w.weight > w.cap + 1e-6) {
+          excess += w.weight - w.cap;
+          w.weight = w.cap;
+        } else if (w.weight < w.cap - 1e-6) {
+          uncappedSum += w.weight;
+        }
+      });
+      if (excess <= 1e-6 || uncappedSum <= 1e-6) break;
+      items.forEach((w) => {
+        if (w.weight < w.cap - 1e-6) {
+          w.weight += (w.weight / uncappedSum) * excess;
+        }
+      });
+    }
+
+    items.forEach((w) => result.set(w.ticker, Number(w.weight.toFixed(2))));
+    return result;
+  };
+
+  let activeTargets = targetStockWeights.filter((t) => {
+    const held = holdingsMap.get(t.stock.ticker.toUpperCase());
+    return getTargetCmp(t, held) > 0;
+  });
+  let effectiveWeightMap = computeEffectiveWeights(activeTargets);
+
+  for (let pass = 0; pass < targetStockWeights.length; pass++) {
+    const nextActive = activeTargets.filter((t) => {
+      const upper = t.stock.ticker.toUpperCase();
+      if (holdingsMap.has(upper)) return true; // Never drop an already-held Top 10 leader
+      const cmp = getTargetCmp(t);
+      const effWeight = effectiveWeightMap.get(upper) ?? 0;
+      const slotCapital = allocatableTop10Equity * (effWeight / 100);
+      return cmp > 0 && slotCapital >= cmp;
+    });
+    if (nextActive.length === activeTargets.length) break;
+    activeTargets = nextActive;
+    effectiveWeightMap = computeEffectiveWeights(activeTargets);
+  }
+
+  // Phase 3: Process TRIMS on overweight held Top 10 stocks first to finalize exact spendable cash
+  let trimProceeds = 0;
+
+  interface BuyCandidate {
+    target: { stock: StockRecord; rank: number; targetWeightPct: number };
+    holding?: HoldingPosition;
+    cmp: number;
+    effectiveWeightPct: number;
+    targetCapital: number;
+    desiredCapitalDelta: number;
+    maxCapCapital: number;
+  }
+
+  const buyCandidates: BuyCandidate[] = [];
+
+  activeTargets.forEach((t) => {
     const upperTicker = t.stock.ticker.toUpperCase();
-    if (!holdingsMap.has(upperTicker)) {
-      const cmp = t.stock.cmp || t.stock.lastClose;
-      const targetCapital = effectivePortfolioEquity * (t.targetWeightPct / 100);
+    const holding = holdingsMap.get(upperTicker);
+    const cmp = getTargetCmp(t, holding);
+    if (cmp <= 0) return;
+
+    const effectiveWeightPct = effectiveWeightMap.get(upperTicker) ?? t.targetWeightPct;
+    const targetCapital = allocatableTop10Equity * (effectiveWeightPct / 100);
+    const maxCapCapital = allocatableTop10Equity * (Math.max(25, effectiveWeightPct) / 100);
+
+    if (holding && !isStarterPortfolio) {
+      const currentVal = holding.quantity * cmp;
+      // Keep at least 1 share of an already-held Top 10 leader (never accidentally liquidate to 0)
       const targetShares = Math.max(1, Math.floor(targetCapital / cmp));
 
-      if (targetShares > 0 && cmp > 0) {
-        let noteText: string;
-        if (isStarterPortfolio) {
-          noteText = `Starter Setup: Rank #${t.rank} Momentum Leader (${t.targetWeightPct}% = ₹${Math.round(targetCapital).toLocaleString('en-IN')})`;
-        } else if (isFirstWed) {
-          noteText = `1st Wed SIP Ingestion: New Rank #${t.rank} (${t.targetWeightPct}% = ₹${Math.round(targetCapital).toLocaleString('en-IN')})`;
-        } else {
-          noteText = `New Top 10 Winner (Rank #${t.rank}, $W_i=${t.targetWeightPct}%$)`;
-        }
+      if (targetShares < holding.quantity) {
+        const delta = targetShares - holding.quantity; // negative trim
+        const released = Math.abs(delta) * cmp;
+        trimProceeds += released;
 
         orders.push({
-          id: `order_buy_${t.stock.ticker}_${Date.now()}_${t.rank}`,
-          ticker: t.stock.ticker,
-          name: t.stock.name,
+          id: `order_rebalance_${holding.ticker}_${Date.now()}`,
+          ticker: holding.ticker,
+          name: holding.name,
           assetClass: 'EQUITY',
-          signalType: 'BUY',
-          currentQty: 0,
+          signalType: 'REBALANCE WEIGHT',
+          currentQty: holding.quantity,
           targetQty: targetShares,
-          deltaQty: targetShares,
-          targetAllocationPct: t.targetWeightPct,
+          deltaQty: delta,
+          targetAllocationPct: effectiveWeightPct,
           estimatedPrice: cmp,
           executionPrice: cmp,
-          orderValue: targetShares * cmp,
+          orderValue: released,
           status: 'Pending Confirmation',
           failureReason: 'None',
           selected: true,
-          notes: noteText,
+          notes: `Top 10 Rank #${t.rank} (Trim to ${effectiveWeightPct}% Cap)`,
           createdAt: nowStr,
         });
+      } else if (targetCapital > currentVal && targetShares > holding.quantity) {
+        buyCandidates.push({
+          target: t,
+          holding,
+          cmp,
+          effectiveWeightPct,
+          targetCapital,
+          desiredCapitalDelta: Math.max(0, targetCapital - currentVal),
+          maxCapCapital,
+        });
       }
+    } else if (!holding) {
+      buyCandidates.push({
+        target: t,
+        cmp,
+        effectiveWeightPct,
+        targetCapital,
+        desiredCapitalDelta: targetCapital,
+        maxCapCapital,
+      });
+    }
+  });
+
+  // Phase 4: Allocate all BUYS and scale-ups strictly within realized spendable cash budget
+  // Hard invariant: sum(buy orders) <= spendableCash
+  const spendableCash = isStarterPortfolio
+    ? effectivePortfolioEquity
+    : Math.max(0, availableCash + additionalCap + sellProceeds + trimProceeds);
+
+  buyCandidates.sort((a, b) => a.target.rank - b.target.rank);
+
+  const totalDesiredBuyCapital = buyCandidates.reduce((sum, c) => sum + c.desiredCapitalDelta, 0);
+  const budgetScale =
+    totalDesiredBuyCapital > spendableCash && totalDesiredBuyCapital > 0
+      ? spendableCash / totalDesiredBuyCapital
+      : 1;
+
+  let remainingCash = spendableCash;
+  const assignedBuyQtys = new Map<string, number>();
+
+  // Pass 4A: Floor allocation in rank priority order (#1 -> #10)
+  buyCandidates.forEach((c) => {
+    const upper = c.target.stock.ticker.toUpperCase();
+    const scaledDeltaCap = Math.min(remainingCash, c.desiredCapitalDelta * budgetScale);
+    const buyQty = Math.floor(scaledDeltaCap / c.cmp);
+    if (buyQty >= 1) {
+      assignedBuyQtys.set(upper, buyQty);
+      remainingCash -= buyQty * c.cmp;
+    } else {
+      assignedBuyQtys.set(upper, 0);
+    }
+  });
+
+  // Pass 4B: Nearest-integer rounding sweep for residual cash (never exceeding remainingCash or 25% cap)
+  const sweepCandidates = buyCandidates
+    .map((c) => {
+      const upper = c.target.stock.ticker.toUpperCase();
+      const assigned = assignedBuyQtys.get(upper) ?? 0;
+      const scaledDeltaCap = c.desiredCapitalDelta * budgetScale;
+      const shortfall = scaledDeltaCap - assigned * c.cmp;
+      const fractionalRemainder = c.cmp > 0 ? shortfall / c.cmp : 0;
+      return { candidate: c, upper, shortfall, fractionalRemainder };
+    })
+    .filter((item) => item.fractionalRemainder >= 0.5)
+    .sort((a, b) => b.shortfall - a.shortfall);
+
+  for (const item of sweepCandidates) {
+    const { candidate: c, upper } = item;
+    const assigned = assignedBuyQtys.get(upper) ?? 0;
+    const existingQty = c.holding ? c.holding.quantity : 0;
+    const projectedVal = (existingQty + assigned + 1) * c.cmp;
+    if (c.cmp <= remainingCash && projectedVal <= c.maxCapCapital) {
+      assignedBuyQtys.set(upper, assigned + 1);
+      remainingCash -= c.cmp;
+    }
+  }
+
+  // Emit finalized BUY and positive REBALANCE WEIGHT orders
+  buyCandidates.forEach((c) => {
+    const upper = c.target.stock.ticker.toUpperCase();
+    const buyQty = assignedBuyQtys.get(upper) ?? 0;
+    if (buyQty < 1) return;
+
+    const orderCost = buyQty * c.cmp;
+    if (c.holding) {
+      const noteText = isFirstWed
+        ? `1st Wed SIP Ingestion (+₹${additionalCap.toLocaleString('en-IN')}) • Scale to ${c.effectiveWeightPct}%`
+        : additionalCap > 0
+        ? `Top 10 Rank #${c.target.rank} (+₹${additionalCap.toLocaleString('en-IN')} new capital • Scale to ${c.effectiveWeightPct}%)`
+        : `Top 10 Rank #${c.target.rank} (Scale Up to ${c.effectiveWeightPct}%)`;
+
+      orders.push({
+        id: `order_rebalance_${c.holding.ticker}_${Date.now()}`,
+        ticker: c.holding.ticker,
+        name: c.holding.name,
+        assetClass: 'EQUITY',
+        signalType: 'REBALANCE WEIGHT',
+        currentQty: c.holding.quantity,
+        targetQty: c.holding.quantity + buyQty,
+        deltaQty: buyQty,
+        targetAllocationPct: c.effectiveWeightPct,
+        estimatedPrice: c.cmp,
+        executionPrice: c.cmp,
+        orderValue: orderCost,
+        status: 'Pending Confirmation',
+        failureReason: 'None',
+        selected: true,
+        notes: noteText,
+        createdAt: nowStr,
+      });
+    } else {
+      let noteText: string;
+      if (isStarterPortfolio) {
+        noteText = `Starter Setup: Rank #${c.target.rank} Momentum Leader (${c.effectiveWeightPct}% = ₹${Math.round(orderCost).toLocaleString('en-IN')})`;
+      } else if (isFirstWed) {
+        noteText = `1st Wed SIP Ingestion: New Rank #${c.target.rank} (${c.effectiveWeightPct}% = ₹${Math.round(orderCost).toLocaleString('en-IN')})`;
+      } else if (additionalCap > 0) {
+        noteText = `New Top 10 Leader: Rank #${c.target.rank} (+₹${Math.round(additionalCap).toLocaleString('en-IN')} inflow • ${c.effectiveWeightPct}% = ₹${Math.round(orderCost).toLocaleString('en-IN')})`;
+      } else {
+        noteText = `New Top 10 Leader: Rank #${c.target.rank} (${c.effectiveWeightPct}% = ₹${Math.round(orderCost).toLocaleString('en-IN')})`;
+      }
+
+      orders.push({
+        id: `order_buy_${c.target.stock.ticker}_${Date.now()}_${c.target.rank}`,
+        ticker: c.target.stock.ticker,
+        name: c.target.stock.name,
+        assetClass: 'EQUITY',
+        signalType: 'BUY',
+        currentQty: 0,
+        targetQty: buyQty,
+        deltaQty: buyQty,
+        targetAllocationPct: c.effectiveWeightPct,
+        estimatedPrice: c.cmp,
+        executionPrice: c.cmp,
+        orderValue: orderCost,
+        status: 'Pending Confirmation',
+        failureReason: 'None',
+        selected: true,
+        notes: noteText,
+        createdAt: nowStr,
+      });
     }
   });
 
@@ -560,6 +839,9 @@ export function savePortfolioLedger(state: PortfolioLedgerState): void {
   if (typeof localStorage === 'undefined') return;
   try {
     localStorage.setItem(LEDGER_STORAGE_KEY, JSON.stringify(state));
+    if (state.portfolioId) {
+      localStorage.setItem(`moneta_ledger_${state.portfolioId}`, JSON.stringify(state));
+    }
     window.dispatchEvent(new Event('moneta_ledger_updated'));
   } catch (err) {
     console.error('Error saving portfolio ledger to storage:', err);

@@ -46,7 +46,8 @@ import {
   generateTradebookCsv,
   clearAllPortfolioLedgerTransactions,
 } from '../utils/portfolioLedgerManager';
-import { StockRecord } from '../types';
+import { FilterSettings, StockRecord } from '../types';
+import { evaluateUniverseMomentum } from '../utils/quantEngine';
 import { HoldingsLotDrawer } from './ledger/HoldingsLotDrawer';
 import { TradebookHistoryView } from './ledger/TradebookHistoryView';
 import { LedgerBackupModal } from './ledger/LedgerBackupModal';
@@ -59,6 +60,7 @@ interface PortfolioLedgerViewProps {
   ledger: PortfolioLedgerState;
   onUpdateLedger: (updated: PortfolioLedgerState) => void;
   universeStocks: StockRecord[];
+  universeFilters?: Partial<FilterSettings>;
   onNavigateToCockpit?: () => void;
 }
 
@@ -66,6 +68,7 @@ export const PortfolioLedgerView: React.FC<PortfolioLedgerViewProps> = ({
   ledger,
   onUpdateLedger,
   universeStocks,
+  universeFilters,
   onNavigateToCockpit,
 }) => {
   // Navigation View Tab: Holdings vs Tradebook vs Closed
@@ -77,7 +80,7 @@ export const PortfolioLedgerView: React.FC<PortfolioLedgerViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [assetFilter, setAssetFilter] = useState<'ALL' | 'EQUITY' | 'GOLDBEES'>('ALL');
   const [perfFilter, setPerfFilter] = useState<'ALL' | 'GAINERS' | 'LOSERS'>('ALL');
-  const [sortField, setSortField] = useState<'value' | 'allocation' | 'pnl' | 'ticker' | 'dayChange'>('value');
+  const [sortField, setSortField] = useState<'value' | 'allocation' | 'pnl' | 'ticker' | 'dayChange' | 'rank'>('value');
   const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('desc');
 
   // Modals state
@@ -173,6 +176,12 @@ export const PortfolioLedgerView: React.FC<PortfolioLedgerViewProps> = ({
     }
   };
 
+  // Evaluate canonical Momentum Universe qualified ranks & sector tailwinds (100% synced with Momentum Universe & Strategy Cockpit)
+  const { rankByTicker, tailwindBySector, rankedStocks } = useMemo(() => {
+    return evaluateUniverseMomentum(universeStocks, universeFilters);
+  }, [universeStocks, universeFilters]);
+  const qualifiedPoolSize = rankedStocks.length;
+
   // Filtered and Sorted Active Holdings
   const processedHoldings = useMemo(() => {
     let result = ledger.holdings.map((h) => {
@@ -186,14 +195,31 @@ export const PortfolioLedgerView: React.FC<PortfolioLedgerViewProps> = ({
       const lastClose = h.lastClosePrice || h.avgCostPrice;
       const dayChangePct = lastClose > 0 ? ((cmp - lastClose) / lastClose) * 100 : 0;
 
+      const isGoldAsset = h.assetClass === 'GOLDBEES' || h.ticker.toUpperCase() === 'GOLDBEES';
+      const rankInfo = isGoldAsset ? undefined : rankByTicker.get(h.ticker.toUpperCase());
+      const resolvedSector =
+        rankInfo?.stock.sector ||
+        (h.sector && h.sector !== 'General' ? h.sector : undefined) ||
+        h.sector;
+      const tailwindInfo = !isGoldAsset && resolvedSector ? tailwindBySector.get(resolvedSector) : undefined;
+      const hasTailwind = Boolean(tailwindInfo?.isTailwind);
+
       return {
         ...h,
+        resolvedSector,
         currentValue,
         totalCost,
         unrealizedPnL,
         unrealizedPnLPct,
         allocationPct,
         dayChangePct,
+        momentumRank: rankInfo?.rank ?? null,
+        isInNifty500: Boolean(rankInfo),
+        disqualificationReason: rankInfo?.disqualificationReason ?? null,
+        compositeMomentumScore: rankInfo?.compositeScore ?? null,
+        bufferZone: rankInfo?.bufferZone ?? null,
+        hasTailwind,
+        tailwindInfo,
       };
     });
 
@@ -201,7 +227,10 @@ export const PortfolioLedgerView: React.FC<PortfolioLedgerViewProps> = ({
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase().trim();
       result = result.filter(
-        (h) => h.ticker.toLowerCase().includes(q) || h.name.toLowerCase().includes(q) || (h.sector && h.sector.toLowerCase().includes(q))
+        (h) =>
+          h.ticker.toLowerCase().includes(q) ||
+          h.name.toLowerCase().includes(q) ||
+          (h.resolvedSector && h.resolvedSector.toLowerCase().includes(q))
       );
     }
 
@@ -221,6 +250,20 @@ export const PortfolioLedgerView: React.FC<PortfolioLedgerViewProps> = ({
 
     // Sorting
     result.sort((a, b) => {
+      if (sortField === 'rank') {
+        const rankA = a.momentumRank ?? (a.isInNifty500 ? Number.MAX_SAFE_INTEGER - 1 : Number.MAX_SAFE_INTEGER);
+        const rankB = b.momentumRank ?? (b.isInNifty500 ? Number.MAX_SAFE_INTEGER - 1 : Number.MAX_SAFE_INTEGER);
+        if (rankA === rankB) {
+          return a.ticker.localeCompare(b.ticker);
+        }
+        // Keep unranked / disqualified / GOLDBEES below qualified ranks regardless of sort direction
+        if (a.momentumRank === null && b.momentumRank !== null) return 1;
+        if (b.momentumRank === null && a.momentumRank !== null) return -1;
+        if (a.momentumRank === null && b.momentumRank === null) return rankA - rankB;
+        const diff = rankA - rankB;
+        return sortDirection === 'asc' ? diff : -diff;
+      }
+
       let diff = 0;
       if (sortField === 'value') diff = a.currentValue - b.currentValue;
       else if (sortField === 'allocation') diff = a.allocationPct - b.allocationPct;
@@ -232,7 +275,17 @@ export const PortfolioLedgerView: React.FC<PortfolioLedgerViewProps> = ({
     });
 
     return result;
-  }, [ledger.holdings, searchQuery, assetFilter, perfFilter, sortField, sortDirection, metrics.totalPortfolioValue]);
+  }, [
+    ledger.holdings,
+    searchQuery,
+    assetFilter,
+    perfFilter,
+    sortField,
+    sortDirection,
+    metrics.totalPortfolioValue,
+    rankByTicker,
+    tailwindBySector,
+  ]);
 
   // Commit inline edit
   const handleSaveInlineEdit = () => {
@@ -397,11 +450,42 @@ export const PortfolioLedgerView: React.FC<PortfolioLedgerViewProps> = ({
 
   // Export CSV (Active Holdings)
   const handleExportCSV = () => {
-    const headers = ['Ticker', 'Instrument Name', 'Asset Class', 'Entry Date', 'Quantity', 'Avg Cost Price', 'CMP', 'Current Value', 'Unrealized PnL', 'Unrealized PnL %', 'Allocation %', 'Lot Count'];
+    const headers = [
+      'Ticker',
+      'Instrument Name',
+      'Asset Class',
+      'Sector',
+      'Momentum Rank',
+      'Buffer Status',
+      'Sector Tailwind',
+      'Entry Date',
+      'Quantity',
+      'Avg Cost Price',
+      'CMP',
+      'Current Value',
+      'Unrealized PnL',
+      'Unrealized PnL %',
+      'Allocation %',
+      'Lot Count',
+    ];
     const rows = processedHoldings.map((h) => [
       h.ticker,
       `"${h.name}"`,
       h.assetClass,
+      `"${h.resolvedSector || ''}"`,
+      h.momentumRank !== null ? `#${h.momentumRank} of ${qualifiedPoolSize}` : h.isInNifty500 ? 'Out of Universe' : 'N/A',
+      h.momentumRank === null && h.isInNifty500
+        ? `"Exit (${h.disqualificationReason || 'Out of Momentum Universe'})"`
+        : h.bufferZone === 'TOP_10'
+        ? 'Top 10 Leader'
+        : h.bufferZone === 'BUFFER_SAFE'
+        ? 'Hold Buffer (<=35)'
+        : h.bufferZone === 'BUFFER_WATCH'
+        ? 'Near #35 Cutoff'
+        : h.bufferZone === 'EXIT_ZONE'
+        ? 'Exit (>35)'
+        : 'N/A',
+      h.hasTailwind ? 'Yes' : 'No',
       h.entryDate,
       h.quantity,
       h.avgCostPrice.toFixed(2),
@@ -1018,9 +1102,60 @@ export const PortfolioLedgerView: React.FC<PortfolioLedgerViewProps> = ({
                             <span>{lotCount} lot{lotCount > 1 ? 's' : ''}</span>
                           </button>
                         </div>
-                        <div className="text-[11px] text-slate-500 font-sans truncate max-w-[190px]">
-                          {h.name} {h.sector ? `• ${h.sector}` : ''}
+                        <div className="text-[11px] text-slate-500 font-sans flex items-center gap-1.5 flex-wrap mt-0.5">
+                          <span className="truncate max-w-[165px]">
+                            {h.name} {h.resolvedSector ? `• ${h.resolvedSector}` : ''}
+                          </span>
+                          {h.hasTailwind && (
+                            <span
+                              className="text-[9px] font-semibold text-purple-700 bg-purple-50 px-1.5 py-0.5 rounded-sm border border-purple-200 shrink-0"
+                              title={`Sector Tailwind: ${h.resolvedSector} (${h.tailwindInfo?.baselineWinnerCount || 0} macro leaders, ${h.tailwindInfo?.overlappingCount || 0} in active filter)`}
+                            >
+                              Tailwind
+                            </span>
+                          )}
                         </div>
+                        {!isGold && (
+                          <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
+                            {h.momentumRank !== null ? (
+                              <span
+                                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-sm text-[10px] font-mono font-bold border ${
+                                  h.bufferZone === 'TOP_10'
+                                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                    : h.bufferZone === 'BUFFER_SAFE'
+                                    ? 'bg-sky-50 text-sky-800 border-sky-200'
+                                    : h.bufferZone === 'BUFFER_WATCH'
+                                    ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                    : 'bg-rose-50 text-rose-800 border-rose-200'
+                                }`}
+                                title={`Qualified Momentum Rank #${h.momentumRank} of ${qualifiedPoolSize} • Composite Score: ${h.compositeMomentumScore?.toFixed(1) ?? 'N/A'} • Drop threshold: disqualified or > #35`}
+                              >
+                                <span>Rank #{h.momentumRank}/{qualifiedPoolSize}</span>
+                                <span className="font-sans font-semibold opacity-80">
+                                  {h.bufferZone === 'TOP_10'
+                                    ? '• Top 10'
+                                    : h.bufferZone === 'BUFFER_SAFE'
+                                    ? '• Safe (≤35)'
+                                    : h.bufferZone === 'BUFFER_WATCH'
+                                    ? '• Watch (≤35)'
+                                    : '• Exit (>35)'}
+                                </span>
+                              </span>
+                            ) : h.isInNifty500 ? (
+                              <span
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-sm text-[10px] font-mono font-bold bg-rose-50 text-rose-800 border border-rose-200"
+                                title={`Disqualified from Momentum Universe: ${h.disqualificationReason || 'Failed hard filter'} • Flagged for SELL in Strategy Cockpit`}
+                              >
+                                <span>Out of Universe</span>
+                                <span className="font-sans font-semibold opacity-90">• Exit</span>
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded-sm text-[10px] font-mono bg-slate-100 text-slate-500 border border-slate-200">
+                                Outside N500
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </div>
                     </div>
 
@@ -1171,6 +1306,22 @@ export const PortfolioLedgerView: React.FC<PortfolioLedgerViewProps> = ({
                     <ArrowUpDown className="w-3 h-3" />
                   </div>
                 </th>
+                <th
+                  onClick={() => {
+                    if (sortField === 'rank') setSortDirection((d) => (d === 'asc' ? 'desc' : 'asc'));
+                    else {
+                      setSortField('rank');
+                      setSortDirection('asc');
+                    }
+                  }}
+                  className="py-3 px-3 font-semibold cursor-pointer hover:text-slate-900 whitespace-nowrap"
+                  title="Current Nifty 500 Momentum Rank vs Top 35 Retention Buffer"
+                >
+                  <div className="flex items-center gap-1.5">
+                    <span>Rank (≤35)</span>
+                    <ArrowUpDown className="w-3 h-3" />
+                  </div>
+                </th>
                 <th className="py-3 px-3 font-semibold">Entry Date</th>
                 <th className="py-3 px-3 font-semibold text-right">Shares / Qty</th>
                 <th className="py-3 px-3 font-semibold text-right">Avg Cost (₹)</th>
@@ -1226,7 +1377,7 @@ export const PortfolioLedgerView: React.FC<PortfolioLedgerViewProps> = ({
             <tbody className="divide-y divide-slate-100">
               {processedHoldings.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="py-14 text-center px-4">
+                  <td colSpan={10} className="py-14 text-center px-4">
                     <div className="max-w-md mx-auto space-y-3">
                       <div className="w-12 h-12 rounded-2xl bg-emerald-50 text-emerald-600 border border-emerald-200 flex items-center justify-center mx-auto shadow-xs">
                         <Briefcase className="w-6 h-6 text-emerald-600" />
@@ -1340,12 +1491,99 @@ export const PortfolioLedgerView: React.FC<PortfolioLedgerViewProps> = ({
                               <div className="text-[11px] text-slate-500 truncate max-w-[190px]">
                                 {h.name}
                               </div>
-                              {h.sector && (
-                                <div className="text-[10px] text-slate-400 font-mono">{h.sector}</div>
+                              {(h.resolvedSector || h.hasTailwind) && (
+                                <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
+                                  {h.resolvedSector && (
+                                    <span className="text-[10px] text-slate-400 font-mono truncate max-w-[140px]">
+                                      {h.resolvedSector}
+                                    </span>
+                                  )}
+                                  {h.hasTailwind && (
+                                    <span
+                                      className="text-[9px] font-semibold text-purple-700 bg-purple-50 px-1.5 py-0.5 rounded-sm border border-purple-200 shrink-0"
+                                      title={`Sector Tailwind: ${h.resolvedSector} shows institutional momentum (${h.tailwindInfo?.baselineWinnerCount || 0} macro leaders, ${h.tailwindInfo?.overlappingCount || 0} in active filter)`}
+                                    >
+                                      Tailwind
+                                    </span>
+                                  )}
+                                </div>
                               )}
                             </div>
                           </div>
                         </td>
+
+                      {/* Momentum Rank & Top 35 Retention Buffer */}
+                      <td className="py-3.5 px-3 whitespace-nowrap">
+                        {isGold ? (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-sm bg-amber-50 text-amber-800 border border-amber-200/80 text-[10px] font-mono font-semibold">
+                            Safe Haven
+                          </span>
+                        ) : h.momentumRank !== null ? (
+                          <div
+                            className="space-y-0.5"
+                            title={`Qualified Momentum Rank #${h.momentumRank} of ${qualifiedPoolSize} • Composite Score: ${h.compositeMomentumScore?.toFixed(1) ?? 'N/A'} • Exits if disqualified from Momentum Universe or rank > #35`}
+                          >
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                className={`font-mono font-bold text-xs px-1.5 py-0.5 rounded-sm border ${
+                                  h.bufferZone === 'TOP_10'
+                                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                    : h.bufferZone === 'BUFFER_SAFE'
+                                    ? 'bg-sky-50 text-sky-800 border-sky-200'
+                                    : h.bufferZone === 'BUFFER_WATCH'
+                                    ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                    : 'bg-rose-50 text-rose-800 border-rose-200'
+                                }`}
+                              >
+                                #{h.momentumRank}
+                              </span>
+                              <span
+                                className={`text-[10px] font-semibold ${
+                                  h.bufferZone === 'TOP_10'
+                                    ? 'text-emerald-700'
+                                    : h.bufferZone === 'BUFFER_SAFE'
+                                    ? 'text-sky-700'
+                                    : h.bufferZone === 'BUFFER_WATCH'
+                                    ? 'text-amber-700'
+                                    : 'text-rose-700'
+                                }`}
+                              >
+                                {h.bufferZone === 'TOP_10'
+                                  ? 'Top 10'
+                                  : h.bufferZone === 'BUFFER_SAFE'
+                                  ? 'Buffer Safe'
+                                  : h.bufferZone === 'BUFFER_WATCH'
+                                  ? 'Near #35'
+                                  : 'Exit (>35)'}
+                              </span>
+                            </div>
+                            <div className="text-[10px] text-slate-400 font-mono">
+                              of {qualifiedPoolSize}{h.compositeMomentumScore !== null ? ` • Score ${h.compositeMomentumScore.toFixed(1)}` : ''}
+                            </div>
+                          </div>
+                        ) : h.isInNifty500 ? (
+                          <div
+                            className="space-y-0.5"
+                            title={`Disqualified from Momentum Universe (${h.disqualificationReason || 'Failed hard filter'}) • Flagged for SELL in Strategy Cockpit`}
+                          >
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-mono font-bold text-xs px-1.5 py-0.5 rounded-sm border bg-rose-50 text-rose-800 border-rose-200">
+                                Exit
+                              </span>
+                              <span className="text-[10px] font-semibold text-rose-700">
+                                Out of Universe
+                              </span>
+                            </div>
+                            {h.disqualificationReason && (
+                              <div className="text-[10px] text-rose-500/90 font-sans truncate max-w-[165px]">
+                                {h.disqualificationReason}
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="text-[10px] font-mono text-slate-400">Outside N500</span>
+                        )}
+                      </td>
 
                       {/* Entry Date */}
                       <td className="py-3.5 px-3 font-mono text-slate-600 whitespace-nowrap">
@@ -1530,7 +1768,7 @@ export const PortfolioLedgerView: React.FC<PortfolioLedgerViewProps> = ({
                       {/* Expandable Lot Drawer Sub-Row */}
                       {isLotsExpanded && (
                         <tr className="bg-slate-50/70 border-b border-slate-200">
-                          <td colSpan={9} className="p-3 sm:px-6 sm:py-3">
+                          <td colSpan={10} className="p-3 sm:px-6 sm:py-3">
                             <HoldingsLotDrawer
                               position={h}
                               onAddLot={(pos) => {

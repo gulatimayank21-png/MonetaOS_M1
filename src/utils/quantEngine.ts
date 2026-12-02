@@ -8,6 +8,194 @@ import {
 } from '../types';
 
 /**
+ * Canonical strategy filter defaults matching the Momentum Universe tab
+ */
+export const DEFAULT_STRATEGY_FILTERS: FilterSettings = {
+  mode: 'percentile',
+  percentileThreshold: 10,
+  topCountThreshold: 50,
+  enforce52WHigh: true,
+  maxDistance52WHighPct: 15,
+  selectedSector: 'ALL',
+  selectedCategory: 'ALL',
+  searchQuery: '',
+  showOnlyWinners: true,
+  sortBy: 'composite',
+  sortOrder: 'desc',
+};
+
+export type RetentionBufferZone = 'TOP_10' | 'BUFFER_SAFE' | 'BUFFER_WATCH' | 'EXIT_ZONE';
+
+export interface TickerMomentumSummary {
+  /** 1-based rank strictly within the hard-filtered Momentum Universe (1..K), or null if disqualified */
+  rank: number | null;
+  /** Total number of stocks currently passing the Momentum Universe hard gatekeepers */
+  qualifiedPoolSize: number;
+  stock: StockRecord;
+  compositeScore: number;
+  isOverlappingWinner: boolean;
+  isWithin52WHigh: boolean;
+  disqualificationReason: string | null;
+  bufferZone: RetentionBufferZone;
+}
+
+export interface UniverseMomentumEvaluation {
+  /** Strictly the hard-filtered Momentum Universe stocks (passing Triple Overlap + 52W High gatekeepers), ranked #1..#K */
+  rankedStocks: StockRecord[];
+  rankByTicker: Map<string, TickerMomentumSummary>;
+  sectorTailwinds: SectorTailwindInfo[];
+  tailwindBySector: Map<string, SectorTailwindInfo>;
+}
+
+/**
+ * Evaluates the equity universe using the exact same multi-timeframe Super-Trend
+ * hard gatekeepers (`calculateUniverseMetrics`) as the Momentum Universe tab:
+ *   Step 1 — Hard Gatekeeper Filter: Triple Overlap (1M ∩ 3M ∩ 1Y) + 52W High Proximity (<= maxDistance52WHighPct)
+ *   Step 2 — Composite Momentum Ranking (Filtered List Only): Only qualified stocks receive ranks #1..#K
+ *   Step 3 — Retention Buffer Classification: Disqualified stocks receive `rank: null` & `bufferZone: 'EXIT_ZONE'`
+ */
+export function evaluateUniverseMomentum(
+  rawStocks: StockRecord[],
+  filters?: Partial<FilterSettings>
+): UniverseMomentumEvaluation {
+  if (!rawStocks || rawStocks.length === 0) {
+    return {
+      rankedStocks: [],
+      rankByTicker: new Map(),
+      sectorTailwinds: [],
+      tailwindBySector: new Map(),
+    };
+  }
+
+  const resolvedFilters: FilterSettings = {
+    ...DEFAULT_STRATEGY_FILTERS,
+    mode: filters?.mode ?? DEFAULT_STRATEGY_FILTERS.mode,
+    percentileThreshold: filters?.percentileThreshold ?? DEFAULT_STRATEGY_FILTERS.percentileThreshold,
+    topCountThreshold: filters?.topCountThreshold ?? DEFAULT_STRATEGY_FILTERS.topCountThreshold,
+    enforce52WHigh: filters?.enforce52WHigh ?? DEFAULT_STRATEGY_FILTERS.enforce52WHigh,
+    maxDistance52WHighPct: filters?.maxDistance52WHighPct ?? DEFAULT_STRATEGY_FILTERS.maxDistance52WHighPct,
+    // Always evaluate full strategy universe regardless of UI search/sector/category filters
+    selectedSector: 'ALL',
+    selectedCategory: 'ALL',
+    searchQuery: '',
+    showOnlyWinners: true,
+    sortBy: 'composite',
+    sortOrder: 'desc',
+  };
+
+  const { processedStocks, sectorTailwinds } = calculateUniverseMetrics(rawStocks, resolvedFilters);
+
+  const nonGoldStocks = processedStocks.filter((s) => s.ticker.toUpperCase() !== 'GOLDBEES');
+
+  // Step 1 & 2: Strictly filter to hard-qualified Momentum Universe winners ONLY, then rank #1..#K
+  const rankedStocks = nonGoldStocks
+    .filter((s) => Boolean(s.isOverlappingWinner))
+    .sort((a, b) => {
+      const scoreDiff = (b.compositeMomentumScore ?? 0) - (a.compositeMomentumScore ?? 0);
+      if (scoreDiff !== 0) return scoreDiff;
+
+      const ret1YDiff = b.return1Y - a.return1Y;
+      if (ret1YDiff !== 0) return ret1YDiff;
+
+      const ret3MDiff = b.return3M - a.return3M;
+      if (ret3MDiff !== 0) return ret3MDiff;
+
+      return a.ticker.localeCompare(b.ticker);
+    });
+
+  const qualifiedPoolSize = rankedStocks.length;
+  const rankByTicker = new Map<string, TickerMomentumSummary>();
+
+  // Assign 1..K ranks ONLY to qualified Momentum Universe stocks
+  rankedStocks.forEach((stock, idx) => {
+    const rank = idx + 1;
+    let bufferZone: RetentionBufferZone = 'EXIT_ZONE';
+    if (rank <= 10) bufferZone = 'TOP_10';
+    else if (rank <= 25) bufferZone = 'BUFFER_SAFE';
+    else if (rank <= 35) bufferZone = 'BUFFER_WATCH';
+
+    rankByTicker.set(stock.ticker.toUpperCase(), {
+      rank,
+      qualifiedPoolSize,
+      stock,
+      compositeScore: stock.compositeMomentumScore ?? 0,
+      isOverlappingWinner: true,
+      isWithin52WHigh: Boolean(stock.isWithin52WHigh),
+      disqualificationReason: null,
+      bufferZone,
+    });
+  });
+
+  // Record disqualified Nifty 500 stocks with rank = null and bufferZone = 'EXIT_ZONE'
+  const cutoffRank =
+    resolvedFilters.mode === 'percentile'
+      ? Math.max(1, Math.ceil((resolvedFilters.percentileThreshold / 100) * processedStocks.length))
+      : Math.min(processedStocks.length, resolvedFilters.topCountThreshold);
+  const cutoffLabel =
+    resolvedFilters.mode === 'percentile'
+      ? `Top ${resolvedFilters.percentileThreshold}%`
+      : `Top ${resolvedFilters.topCountThreshold}`;
+
+  nonGoldStocks.forEach((stock) => {
+    const upper = stock.ticker.toUpperCase();
+    if (rankByTicker.has(upper)) return;
+
+    const failed52W = Boolean(resolvedFilters.enforce52WHigh && !stock.isWithin52WHigh);
+    const failedOverlap =
+      (stock.rank1M ?? Number.POSITIVE_INFINITY) > cutoffRank ||
+      (stock.rank3M ?? Number.POSITIVE_INFINITY) > cutoffRank ||
+      (stock.rank1Y ?? Number.POSITIVE_INFINITY) > cutoffRank;
+
+    let disqualificationReason: string;
+    if (failed52W && failedOverlap) {
+      disqualificationReason = `Outside ${cutoffLabel} 1M∩3M∩1Y & >${resolvedFilters.maxDistance52WHighPct}% off 52W High`;
+    } else if (failed52W) {
+      const distStr =
+        stock.pctFrom52WHigh !== undefined ? ` (${stock.pctFrom52WHigh.toFixed(1)}%)` : '';
+      disqualificationReason = `>${resolvedFilters.maxDistance52WHighPct}% off 52W High${distStr}`;
+    } else {
+      disqualificationReason = `Outside ${cutoffLabel} 1M∩3M∩1Y Overlap`;
+    }
+
+    rankByTicker.set(upper, {
+      rank: null,
+      qualifiedPoolSize,
+      stock,
+      compositeScore: stock.compositeMomentumScore ?? 0,
+      isOverlappingWinner: false,
+      isWithin52WHigh: Boolean(stock.isWithin52WHigh),
+      disqualificationReason,
+      bufferZone: 'EXIT_ZONE',
+    });
+  });
+
+  const tailwindBySector = new Map<string, SectorTailwindInfo>();
+  sectorTailwinds.forEach((st) => {
+    tailwindBySector.set(st.sector, st);
+  });
+
+  return {
+    rankedStocks,
+    rankByTicker,
+    sectorTailwinds,
+    tailwindBySector,
+  };
+}
+
+/**
+ * Returns ONLY the hard-qualified Momentum Universe stocks (passing Triple Overlap
+ * 1M ∩ 3M ∩ 1Y and 52W High proximity when enforced), ranked #1..#K descending by
+ * `compositeMomentumScore`, then `return1Y`, then `return3M`.
+ * Defensive safe-haven ETFs (GOLDBEES) are excluded from equity momentum slots.
+ */
+export function rankMomentumUniverse(
+  rawStocks: StockRecord[],
+  filters?: Partial<FilterSettings>
+): StockRecord[] {
+  return evaluateUniverseMomentum(rawStocks, filters).rankedStocks;
+}
+
+/**
  * Calculates quant momentum metrics across 1M, 3M, and 1Y horizons for the universe
  */
 export function calculateUniverseMetrics(

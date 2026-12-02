@@ -70,6 +70,15 @@ class MultiPortfolioStore {
     if (typeof window !== 'undefined') {
       window.addEventListener('online', () => this.handleNetworkChange(true));
       window.addEventListener('offline', () => this.handleNetworkChange(false));
+      window.addEventListener('moneta_ledger_updated', () => {
+        const activeId = this.getActivePortfolioId();
+        const local = this.loadLocalLedger(activeId);
+        if (local) {
+          this.savePortfolioLedger(activeId, local).catch((err) => {
+            console.warn('Background sync of updated ledger failed:', err);
+          });
+        }
+      });
       // Boot auth session
       initAuthSession().catch(() => {});
       testFirestoreConnection().then((connected) => {

@@ -634,6 +634,7 @@ export default function App() {
             ledger={ledger}
             onUpdateLedger={handleUpdateLedger}
             universeStocks={allStocks}
+            universeFilters={filters}
             onNavigateToCockpit={() => setActiveView('cockpit')}
           />
         )}
@@ -644,6 +645,7 @@ export default function App() {
             ledger={ledger}
             onUpdateLedger={handleUpdateLedger}
             universeStocks={allStocks}
+            universeFilters={filters}
             monthlySipAmount={activeMeta.monthlySipAmount ?? 25000}
             onNavigateToLedger={() => setActiveView('ledger')}
           />

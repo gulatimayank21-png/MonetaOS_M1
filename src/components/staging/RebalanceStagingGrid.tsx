@@ -45,8 +45,10 @@ interface RebalanceStagingGridProps {
     netCashFlow: number;
     newAvailableCash: number;
     goldDeployed: number;
+    projectedPostRebalanceCash?: number;
     finalBuffer: number;
   };
+  additionalCapital?: number;
 }
 
 export const RebalanceStagingGrid: React.FC<RebalanceStagingGridProps> = ({
@@ -58,6 +60,7 @@ export const RebalanceStagingGrid: React.FC<RebalanceStagingGridProps> = ({
   onResetStaging,
   onNavigateToLedger,
   cashPreview,
+  additionalCapital = 0,
 }) => {
   // Tab view: 'RETRY_QUEUE' | 'COMPLETED' | 'ALL'
   const [activeTab, setActiveTab] = useState<'RETRY_QUEUE' | 'COMPLETED' | 'ALL'>('RETRY_QUEUE');
@@ -495,10 +498,34 @@ export const RebalanceStagingGrid: React.FC<RebalanceStagingGridProps> = ({
           </div>
         </div>
         <div>
-          <div className="text-amber-400 text-[11px] uppercase">Available Cash Buffer</div>
-          <div className="text-lg font-bold text-amber-300 mt-0.5">
-            ₹{ledger.availableCash.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+          <div className="text-amber-400 text-[11px] uppercase">
+            Projected Cash After Rebalance
           </div>
+          {(() => {
+            const postCash =
+              cashPreview.projectedPostRebalanceCash ??
+              ledger.availableCash + additionalCapital + cashPreview.netCashFlow - cashPreview.goldDeployed;
+            const isShortfall = postCash < -1;
+            return (
+              <>
+                <div
+                  className={`text-lg font-bold mt-0.5 ${
+                    isShortfall ? 'text-rose-400' : 'text-amber-300'
+                  }`}
+                >
+                  {postCash < 0 ? '-' : ''}₹
+                  {Math.abs(postCash).toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+                </div>
+                <div className="text-[10px] text-slate-400 mt-0.5">
+                  {isShortfall
+                    ? 'Cash shortfall — check sells or add capital'
+                    : additionalCapital > 0
+                    ? `Cash ₹${ledger.availableCash.toLocaleString('en-IN', { maximumFractionDigits: 0 })} + New ₹${additionalCapital.toLocaleString('en-IN', { maximumFractionDigits: 0 })}`
+                    : `Starting Cash ₹${ledger.availableCash.toLocaleString('en-IN', { maximumFractionDigits: 0 })}`}
+                </div>
+              </>
+            );
+          })()}
         </div>
       </div>
 
