@@ -21,6 +21,8 @@ import {
   depositCash,
   withdrawCash,
   generateRebalanceOrders,
+  loadStagingOrders,
+  saveStagingOrders,
   clearStagingOrders,
 } from '../src/utils/portfolioLedgerManager';
 import {
@@ -1410,6 +1412,104 @@ describe('Trading Actions & Strategy Matrix Comprehensive Suite', () => {
         sellsB - buysB >= -0.01,
         `Retained Rank #12 & GOLDBEES capital must NOT be double-counted into buys (sells ₹${sellsB.toFixed(2)}, buys ₹${buysB.toFixed(2)}, net ₹${(sellsB - buysB).toFixed(2)})`
       );
+    });
+
+    it('locks momentum ranks & targetQty strictly to EOD lastClose across intraday cmp swings and preserves partially executed staging snapshots', () => {
+      const eodEval = evaluateUniverseMomentum(INITIAL_NIFTY500_STOCKS, DEFAULT_STRATEGY_FILTERS);
+      const eodTop10 = eodEval.rankedStocks.slice(0, 10);
+      const rawWeights = eodTop10.map((_, idx) => 1 / Math.pow(idx + 1, 0.65));
+      const rawSum = rawWeights.reduce((a, b) => a + b, 0);
+      const eodTargets = eodTop10.map((stock, idx) => ({
+        stock,
+        rank: idx + 1,
+        targetWeightPct: Number(((rawWeights[idx] / rawSum) * 100).toFixed(2)),
+      }));
+
+      // Simulate heavy intraday cmp movement (+12% / -8%) while lastClose & EOD returns remain anchored
+      const intradayUniverse = INITIAL_NIFTY500_STOCKS.map((s, idx) => ({
+        ...s,
+        cmp: Number((s.lastClose * (idx % 2 === 0 ? 1.12 : 0.92)).toFixed(2)),
+      }));
+      const intradayEval = evaluateUniverseMomentum(intradayUniverse, DEFAULT_STRATEGY_FILTERS);
+      assert.deepStrictEqual(
+        intradayEval.rankedStocks.map((s) => s.ticker),
+        eodEval.rankedStocks.map((s) => s.ticker),
+        'Intraday cmp ticks must NEVER change Momentum Universe qualification or rank order'
+      );
+
+      const intradayTargets = intradayEval.rankedStocks.slice(0, 10).map((stock, idx) => ({
+        stock,
+        rank: idx + 1,
+        targetWeightPct: eodTargets[idx].targetWeightPct,
+      }));
+
+      const emptyLedger: PortfolioLedgerState = {
+        portfolioId: 'test_eod_freeze',
+        availableCash: 0,
+        totalCapitalDeployed: 0,
+        holdings: [],
+        closedPositions: [],
+      };
+
+      const ordersEod = generateRebalanceOrders(emptyLedger, INITIAL_NIFTY500_STOCKS, eodTargets, {
+        isDefensiveCash: false,
+        starterCapital: 100000,
+        universeFilters: DEFAULT_STRATEGY_FILTERS,
+      });
+      const ordersIntraday = generateRebalanceOrders(emptyLedger, intradayUniverse, intradayTargets, {
+        isDefensiveCash: false,
+        starterCapital: 100000,
+        universeFilters: DEFAULT_STRATEGY_FILTERS,
+      });
+
+      assert.strictEqual(ordersIntraday.length, ordersEod.length, 'Order count must not shift on intraday cmp ticks');
+      ordersEod.forEach((eodOrd, idx) => {
+        const intraOrd = ordersIntraday[idx];
+        assert.strictEqual(intraOrd.ticker, eodOrd.ticker);
+        assert.strictEqual(intraOrd.targetQty, eodOrd.targetQty, `${eodOrd.ticker} targetQty must stay locked to EOD lastClose`);
+        assert.strictEqual(intraOrd.deltaQty, eodOrd.deltaQty, `${eodOrd.ticker} deltaQty must stay locked to EOD lastClose`);
+      });
+
+      // Verify staging snapshot persistence across partial fill (1 Executed + remaining Pending) even when >= 10 orders
+      const storageMap = new Map<string, string>();
+      const prevLS = (globalThis as any).localStorage;
+      (globalThis as any).localStorage = {
+        getItem: (k: string) => storageMap.get(k) ?? null,
+        setItem: (k: string, v: string) => storageMap.set(k, v),
+        removeItem: (k: string) => storageMap.delete(k),
+        get length() { return storageMap.size; },
+        key: (i: number) => Array.from(storageMap.keys())[i] ?? null,
+      };
+      try {
+        const tenPlusOrders: StagingRebalanceOrder[] = Array.from({ length: 11 }, (_, idx) => ({
+          id: `ord_snap_${idx}`,
+          ticker: `TICKER${idx}`,
+          name: `Stock ${idx}`,
+          assetClass: 'EQUITY',
+          signalType: 'BUY',
+          currentQty: 0,
+          targetQty: 10 + idx,
+          deltaQty: 10 + idx,
+          targetAllocationPct: 9.0,
+          estimatedPrice: 100,
+          executionPrice: 100,
+          orderValue: (10 + idx) * 100,
+          status: idx === 0 ? 'Executed' : 'Pending Confirmation',
+          failureReason: 'None',
+          selected: idx !== 0,
+          createdAt: '2026-12-02T10:00:00.000Z',
+        }));
+        saveStagingOrders(tenPlusOrders, 'test_eod_freeze');
+        const reloaded = loadStagingOrders('test_eod_freeze');
+        assert.ok(reloaded, 'Partially executed batch (>=10 orders) must survive reload');
+        assert.strictEqual(reloaded?.length, 11);
+        assert.strictEqual(reloaded?.[0].status, 'Executed');
+        assert.strictEqual(reloaded?.[1].status, 'Pending Confirmation');
+        assert.strictEqual(reloaded?.[1].targetQty, 11);
+        clearStagingOrders('test_eod_freeze');
+      } finally {
+        (globalThis as any).localStorage = prevLS;
+      }
     });
   });
 });

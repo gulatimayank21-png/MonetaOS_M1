@@ -73,6 +73,28 @@ export interface ComputedStockMetric {
   latestTradeDate?: string;
 }
 
+export interface EodMacroSnapshot {
+  eodTradeDate: string;
+  nifty500: {
+    level: number;
+    sma200: number;
+    ema200: number;
+    ema100: number;
+  };
+  indiaVix: {
+    level: number;
+  };
+  breadth: {
+    pctAbove50Ema: number;
+    pctAbove50Dma?: number;
+    pctAbove200Dma?: number;
+    aboveCount: number;
+    totalCount: number;
+  };
+  goldBeesClose?: number;
+  liquidBeesClose?: number;
+}
+
 export interface DataFetchInfo {
   fetchedAt: string; // ISO string of when sync / data was fetched
   dbTradeDate: string; // The verified latest trade date found in the database (e.g. "2026-09-15")

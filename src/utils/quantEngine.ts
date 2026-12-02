@@ -85,7 +85,10 @@ export function evaluateUniverseMomentum(
 
   const { processedStocks, sectorTailwinds } = calculateUniverseMetrics(rawStocks, resolvedFilters);
 
-  const nonGoldStocks = processedStocks.filter((s) => s.ticker.toUpperCase() !== 'GOLDBEES');
+  const nonGoldStocks = processedStocks.filter((s) => {
+    const upper = s.ticker.toUpperCase();
+    return upper !== 'GOLDBEES' && upper !== 'LIQUIDBEES';
+  });
 
   // Step 1 & 2: Strictly filter to hard-qualified Momentum Universe winners ONLY, then rank #1..#K
   const rankedStocks = nonGoldStocks

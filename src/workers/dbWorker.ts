@@ -6,6 +6,7 @@
  */
 
 import initSqlJs, { Database, SqlJsStatic } from 'sql.js';
+import sqlWasmBrowserUrl from 'sql.js/dist/sql-wasm-browser.wasm?url';
 import { unzipSync } from 'fflate';
 import {
   getDatabaseBuffer,
@@ -19,7 +20,7 @@ import {
   buildMarketMatrix,
   InMemMarketMatrix,
 } from '../utils/realDataBacktestEngine';
-import { BacktestConfig, BacktestSummary, ComputedStockMetric } from '../types';
+import { BacktestConfig, BacktestSummary, ComputedStockMetric, EodMacroSnapshot } from '../types';
 import {
   APP_DB_VERSION,
   DB_DOWNLOAD_URL,
@@ -126,6 +127,7 @@ export interface DbStatusData {
   tables: string[];
   version?: string;
   deltaSync?: DeltaSyncResult;
+  eodMacroSnapshot?: EodMacroSnapshot;
 }
 
 export interface StatusResultResponse {
@@ -140,6 +142,7 @@ export interface SyncDeltasResultResponse {
   result: DeltaSyncResult;
   status: DbStatusData;
   computedMetrics?: ComputedStockMetric[];
+  eodMacroSnapshot?: EodMacroSnapshot;
 }
 
 export interface QueryResultResponse {
@@ -166,6 +169,7 @@ export interface WarmupCompleteResponse {
   status: DbStatusData;
   deltaSync?: DeltaSyncResult;
   computedMetrics?: ComputedStockMetric[];
+  eodMacroSnapshot?: EodMacroSnapshot;
 }
 
 export interface LatestMetricsResultResponse {
@@ -174,6 +178,7 @@ export interface LatestMetricsResultResponse {
   metrics: ComputedStockMetric[];
   maxDate: string;
   totalComputed: number;
+  eodMacroSnapshot?: EodMacroSnapshot;
 }
 
 export interface BacktestCompleteResponse {
@@ -210,31 +215,64 @@ let cachedStatus: DbStatusData | null = null;
 let cachedMarketMatrix: InMemMarketMatrix | null = null;
 
 /**
- * Initializes the sql.js WebAssembly engine with multi-CDN fallback
+ * Initializes the sql.js WebAssembly engine using the local bundled WASM asset
+ * matching the installed sql.js package version, with version-matched CDN fallback.
  */
 async function getSQL(): Promise<SqlJsStatic> {
   if (SQLModule) return SQLModule;
 
+  const initWithTimeout = async (locateFile?: (file: string) => string, timeoutMs = 15000): Promise<SqlJsStatic> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const initPromise = locateFile ? initSqlJs({ locateFile }) : initSqlJs();
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`Timed out initializing sql.js WASM after ${timeoutMs}ms`)), timeoutMs);
+      });
+      return await Promise.race([initPromise, timeoutPromise]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  };
+
+  // 1. Prefer local Vite-bundled sql-wasm-browser.wasm matching the installed sql.js version
+  const origin =
+    typeof self !== 'undefined' &&
+    self.location?.origin &&
+    self.location.origin !== 'null' &&
+    !self.location.origin.startsWith('blob:')
+      ? self.location.origin
+      : '';
+
+  const localWasmHref = origin
+    ? new URL(sqlWasmBrowserUrl, origin).href
+    : sqlWasmBrowserUrl;
+
+  try {
+    SQLModule = await initWithTimeout((file: string) =>
+      file.endsWith('.wasm') ? localWasmHref : file
+    );
+    if (SQLModule) return SQLModule;
+  } catch (localErr) {
+    console.warn('Local bundled sql.js WASM initialization failed, trying version-matched CDNs...', localErr);
+  }
+
+  // 2. Fallback to version-matched CDNs (1.17.0 matching installed sql.js)
   const cdnList = [
-    'https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.14.2/',
-    'https://cdn.jsdelivr.net/npm/sql.js@1.14.2/dist/',
-    'https://unpkg.com/sql.js@1.14.2/dist/',
-    'https://sql.js.org/dist/',
+    'https://cdn.jsdelivr.net/npm/sql.js@1.17.0/dist/',
+    'https://unpkg.com/sql.js@1.17.0/dist/',
   ];
 
   for (const cdn of cdnList) {
     try {
-      SQLModule = await initSqlJs({
-        locateFile: (file: string) => `${cdn}${file}`,
-      });
+      SQLModule = await initWithTimeout((file: string) => `${cdn}${file}`);
       if (SQLModule) return SQLModule;
     } catch (err) {
       console.warn(`WASM CDN ${cdn} failed, attempting next mirror...`, err);
     }
   }
 
-  // Fallback default init
-  SQLModule = await initSqlJs();
+  // 3. Default init fallback
+  SQLModule = await initWithTimeout();
   return SQLModule;
 }
 
@@ -347,6 +385,128 @@ function inspectDatabase(db: Database, sizeBytes: number, version?: string): DbS
   };
 }
 
+function normalizeMacroName(raw: string): string {
+  const s = (raw || '').trim().toUpperCase().replace(/[\^_\.]/g, ' ').replace(/\s+/g, ' ');
+  if (s.includes('VIX')) return 'INDIA VIX';
+  if (s.includes('500')) return 'NIFTY 500';
+  if (s.includes('50') && !s.includes('500')) return 'NIFTY 50';
+  if (s.includes('GOLD')) return 'GOLDBEES';
+  if (s.includes('LIQUID')) return 'LIQUIDBEES';
+  return (raw || '').trim().toUpperCase();
+}
+
+/**
+ * Computes the finalized EOD Macro Circuit Breaker snapshot strictly from SQLite
+ * macro_daily + daily_ohlcv breadth anchored to MAX(trade_date).
+ */
+function computeEodMacroSnapshotFromDb(
+  db: Database,
+  breadthStats?: {
+    pctAbove50Ema: number;
+    pctAbove50Dma: number;
+    pctAbove200Dma: number;
+    aboveCount: number;
+    totalCount: number;
+    maxDate: string;
+  }
+): EodMacroSnapshot | undefined {
+  try {
+    const masterTablesRes = db.exec("SELECT name FROM sqlite_master WHERE type='table';");
+    const tableNames = masterTablesRes[0]?.values
+      ? masterTablesRes[0].values.map((v) => String(v[0]).toLowerCase())
+      : [];
+
+    if (!tableNames.includes('macro_daily')) {
+      return undefined;
+    }
+
+    const macroRes = db.exec(
+      'SELECT trade_date, index_name, close FROM macro_daily ORDER BY trade_date ASC;'
+    );
+    const rows = macroRes[0]?.values || [];
+    if (rows.length === 0) return undefined;
+
+    const seriesMap = new Map<string, Array<{ date: string; close: number }>>();
+    let maxMacroDate = '';
+
+    for (let i = 0; i < rows.length; i++) {
+      const dt = String(rows[i][0] || '');
+      const name = normalizeMacroName(String(rows[i][1] || ''));
+      const close = Number(rows[i][2]);
+      if (!dt || !name || !Number.isFinite(close) || close <= 0) continue;
+      if (!maxMacroDate || dt > maxMacroDate) maxMacroDate = dt;
+
+      let arr = seriesMap.get(name);
+      if (!arr) {
+        arr = [];
+        seriesMap.set(name, arr);
+      }
+      arr.push({ date: dt, close });
+    }
+
+    const n500Series = seriesMap.get('NIFTY 500') || seriesMap.get('NIFTY 50') || [];
+    const vixSeries = seriesMap.get('INDIA VIX') || [];
+    const goldSeries = seriesMap.get('GOLDBEES') || [];
+    const liquidSeries = seriesMap.get('LIQUIDBEES') || [];
+
+    if (n500Series.length === 0) return undefined;
+
+    const latestN500 = n500Series[n500Series.length - 1];
+    const last200 = n500Series.slice(Math.max(0, n500Series.length - 200));
+    const sma200 =
+      last200.reduce((sum, pt) => sum + pt.close, 0) / Math.max(1, last200.length);
+
+    let ema200 = n500Series[0].close;
+    let ema100 = n500Series[0].close;
+    const k200 = 2 / (200 + 1);
+    const k100 = 2 / (100 + 1);
+    for (let i = 1; i < n500Series.length; i++) {
+      const c = n500Series[i].close;
+      ema200 = (c - ema200) * k200 + ema200;
+      ema100 = (c - ema100) * k100 + ema100;
+    }
+
+    const latestVix = vixSeries.length > 0 ? vixSeries[vixSeries.length - 1].close : 14.0;
+    const goldBeesClose = goldSeries.length > 0 ? goldSeries[goldSeries.length - 1].close : undefined;
+    const liquidBeesClose = liquidSeries.length > 0 ? liquidSeries[liquidSeries.length - 1].close : undefined;
+
+    const eodTradeDate = breadthStats?.maxDate || latestN500.date || maxMacroDate;
+
+    return {
+      eodTradeDate,
+      nifty500: {
+        level: Number(latestN500.close.toFixed(2)),
+        sma200: Number(sma200.toFixed(2)),
+        ema200: Number(ema200.toFixed(2)),
+        ema100: Number(ema100.toFixed(2)),
+      },
+      indiaVix: {
+        level: Number(latestVix.toFixed(2)),
+      },
+      breadth: breadthStats
+        ? {
+            pctAbove50Ema: breadthStats.pctAbove50Ema,
+            pctAbove50Dma: breadthStats.pctAbove50Dma,
+            pctAbove200Dma: breadthStats.pctAbove200Dma,
+            aboveCount: breadthStats.aboveCount,
+            totalCount: breadthStats.totalCount,
+          }
+        : {
+            pctAbove50Ema: 50,
+            pctAbove50Dma: 50,
+            pctAbove200Dma: 50,
+            aboveCount: 0,
+            totalCount: 0,
+          },
+      goldBeesClose,
+      liquidBeesClose,
+    };
+  } catch (err) {
+    console.warn('[EOD Macro Snapshot Error]:', err);
+    return undefined;
+  }
+}
+
 /**
  * Computes latest quant metrics (1M, 3M, 1Y returns, 52W High/Low, CMP)
  * across all symbols directly from the SQLite historical database candles
@@ -355,6 +515,7 @@ function computeLatestMetricsFromDb(db: Database): {
   metrics: ComputedStockMetric[];
   maxDate: string;
   totalComputed: number;
+  eodMacroSnapshot?: EodMacroSnapshot;
 } {
   const masterTablesRes = db.exec("SELECT name FROM sqlite_master WHERE type='table';");
   const tableNames = masterTablesRes[0]?.values ? masterTablesRes[0].values.map((v) => String(v[0]).toLowerCase()) : [];
@@ -396,6 +557,15 @@ function computeLatestMetricsFromDb(db: Database): {
 
   let globalMaxDate = '';
   const metrics: ComputedStockMetric[] = [];
+  const ema50Multiplier = 2 / (50 + 1);
+  const symbolLatestBreadth: Array<{
+    lastDate: string;
+    close: number;
+    ema50: number;
+    dma50: number;
+    dma200: number;
+    len: number;
+  }> = [];
 
   for (const [sym, candles] of symbolMap.entries()) {
     if (candles.length === 0) continue;
@@ -407,6 +577,29 @@ function computeLatestMetricsFromDb(db: Database): {
 
     const lastClose = Number(last.close.toFixed(2));
     const cmp = lastClose;
+
+    // 50-day EMA, 50-day SMA, and 200-day SMA across chronological candles for EOD Market Breadth
+    let runningEma50 = candles[0].close;
+    let sum50 = candles[0].close;
+    let sum200 = candles[0].close;
+    for (let idx = 1; idx < len; idx++) {
+      const c = candles[idx].close;
+      runningEma50 = (c - runningEma50) * ema50Multiplier + runningEma50;
+      sum50 += c;
+      if (idx >= 50) sum50 -= candles[idx - 50].close;
+      sum200 += c;
+      if (idx >= 200) sum200 -= candles[idx - 200].close;
+    }
+    const dma50 = sum50 / Math.min(50, len);
+    const dma200 = sum200 / Math.min(200, len);
+    symbolLatestBreadth.push({
+      lastDate: last.date,
+      close: last.close,
+      ema50: runningEma50,
+      dma50,
+      dma200,
+      len,
+    });
 
     // Last ~252 candles for 52W High / Low
     const lookback52W = candles.slice(Math.max(0, len - 252));
@@ -451,7 +644,37 @@ function computeLatestMetricsFromDb(db: Database): {
     });
   }
 
-  return { metrics, maxDate: globalMaxDate, totalComputed: metrics.length };
+  // Compute finalized EOD Market Breadth (% > 50 EMA / 50 DMA / 200 DMA) strictly on globalMaxDate
+  let above50EmaCount = 0;
+  let above50DmaCount = 0;
+  let above200DmaCount = 0;
+  let totalCount = 0;
+  for (let i = 0; i < symbolLatestBreadth.length; i++) {
+    const item = symbolLatestBreadth[i];
+    if (item.len > 50 && item.lastDate === globalMaxDate && item.close > 0) {
+      totalCount++;
+      if (item.close >= item.ema50) above50EmaCount++;
+      if (item.close >= item.dma50) above50DmaCount++;
+      if (item.close >= item.dma200) above200DmaCount++;
+    }
+  }
+  const pctAbove50Ema =
+    totalCount > 30 ? Number(((above50EmaCount / totalCount) * 100).toFixed(1)) : 50;
+  const pctAbove50Dma =
+    totalCount > 30 ? Number(((above50DmaCount / totalCount) * 100).toFixed(1)) : 50;
+  const pctAbove200Dma =
+    totalCount > 30 ? Number(((above200DmaCount / totalCount) * 100).toFixed(1)) : 50;
+
+  const eodMacroSnapshot = computeEodMacroSnapshotFromDb(db, {
+    pctAbove50Ema,
+    pctAbove50Dma,
+    pctAbove200Dma,
+    aboveCount: above50EmaCount,
+    totalCount,
+    maxDate: globalMaxDate,
+  });
+
+  return { metrics, maxDate: globalMaxDate, totalComputed: metrics.length, eodMacroSnapshot };
 }
 
 /**
@@ -882,11 +1105,23 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         }
         cachedStatus = status;
 
-        let computedMetricsResult: { metrics: ComputedStockMetric[]; maxDate: string; totalComputed: number } | undefined;
+        let computedMetricsResult:
+          | {
+              metrics: ComputedStockMetric[];
+              maxDate: string;
+              totalComputed: number;
+              eodMacroSnapshot?: EodMacroSnapshot;
+            }
+          | undefined;
         try {
           computedMetricsResult = computeLatestMetricsFromDb(dbInstance);
         } catch (calcErr) {
           console.warn('[Compute Metrics Error in Warmup]:', calcErr);
+        }
+
+        if (computedMetricsResult?.eodMacroSnapshot) {
+          status.eodMacroSnapshot = computedMetricsResult.eodMacroSnapshot;
+          cachedStatus = status;
         }
 
         const syncNote = deltaSyncResult && deltaSyncResult.syncedCount > 0
@@ -911,6 +1146,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           status,
           deltaSync: deltaSyncResult,
           computedMetrics: computedMetricsResult?.metrics,
+          eodMacroSnapshot: computedMetricsResult?.eodMacroSnapshot,
         } as WarmupCompleteResponse);
 
         break;
@@ -966,11 +1202,23 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         status.deltaSync = deltaResult;
         cachedStatus = status;
 
-        let deltaComputedMetrics: { metrics: ComputedStockMetric[]; maxDate: string; totalComputed: number } | undefined;
+        let deltaComputedMetrics:
+          | {
+              metrics: ComputedStockMetric[];
+              maxDate: string;
+              totalComputed: number;
+              eodMacroSnapshot?: EodMacroSnapshot;
+            }
+          | undefined;
         try {
           deltaComputedMetrics = computeLatestMetricsFromDb(dbInstance);
         } catch (calcErr) {
           console.warn('[Compute Metrics Error in Sync Deltas]:', calcErr);
+        }
+
+        if (deltaComputedMetrics?.eodMacroSnapshot) {
+          status.eodMacroSnapshot = deltaComputedMetrics.eodMacroSnapshot;
+          cachedStatus = status;
         }
 
         self.postMessage({
@@ -979,6 +1227,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           result: deltaResult,
           status,
           computedMetrics: deltaComputedMetrics?.metrics,
+          eodMacroSnapshot: deltaComputedMetrics?.eodMacroSnapshot,
         } as SyncDeltasResultResponse);
         break;
       }
@@ -1215,6 +1464,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           metrics: calc.metrics,
           maxDate: calc.maxDate,
           totalComputed: calc.totalComputed,
+          eodMacroSnapshot: calc.eodMacroSnapshot,
         } as LatestMetricsResultResponse);
         break;
       }

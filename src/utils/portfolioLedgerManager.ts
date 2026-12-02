@@ -83,9 +83,41 @@ export interface StagingRebalanceOrder {
 const LEDGER_STORAGE_KEY = 'moneta_portfolio_ledger_v1';
 const STAGING_STORAGE_KEY = 'moneta_staging_rebalance_orders_v1';
 const STAGING_STORAGE_PREFIX_V2 = 'moneta_staging_rebalance_orders_v2_';
+const STAGING_META_PREFIX_V2 = 'moneta_staging_rebalance_meta_v2_';
+
+export interface StagingSnapshotMeta {
+  eodTradeDate?: string;
+  isEodAnchored: boolean;
+  generatedAt: string;
+}
 
 function getStagingStorageKey(portfolioId?: string): string {
   return portfolioId ? `${STAGING_STORAGE_PREFIX_V2}${portfolioId}` : STAGING_STORAGE_KEY;
+}
+
+function getStagingMetaKey(portfolioId?: string): string {
+  return `${STAGING_META_PREFIX_V2}${portfolioId || 'default'}`;
+}
+
+export function loadStagingSnapshotMeta(portfolioId?: string): StagingSnapshotMeta | null {
+  if (typeof localStorage === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(getStagingMetaKey(portfolioId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as StagingSnapshotMeta) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveStagingSnapshotMeta(meta: StagingSnapshotMeta, portfolioId?: string): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(getStagingMetaKey(portfolioId), JSON.stringify(meta));
+  } catch (err) {
+    console.error('Failed to save staging snapshot metadata', err);
+  }
 }
 
 /**
@@ -95,19 +127,22 @@ export function loadStagingOrders(portfolioId?: string): StagingRebalanceOrder[]
   if (typeof localStorage === 'undefined') return null;
   try {
     const key = getStagingStorageKey(portfolioId);
-    const raw = localStorage.getItem(key);
+    const raw =
+      localStorage.getItem(key) ||
+      (!portfolioId || portfolioId === 'portfolio_primary'
+        ? localStorage.getItem(STAGING_STORAGE_KEY)
+        : null);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed)) {
-      // Check if orders are legacy test data (auto-generated placeholder orders or test fill batches)
+      // Only discard malformed or legacy mock entries without createdAt
       const isLegacyTestData =
         parsed.length === 0 ||
-        parsed.length >= 20 || // 21 test cycle orders / 20 completed fills
         parsed.some(
           (o) =>
             o.id === 'order_gold_park' ||
-            (o.status === 'Executed' && parsed.length >= 10) ||
-            (!o.createdAt || o.createdAt === '')
+            !o.createdAt ||
+            o.createdAt === ''
         );
       if (isLegacyTestData) {
         clearStagingOrders(portfolioId);
@@ -127,7 +162,11 @@ export function loadStagingOrders(portfolioId?: string): StagingRebalanceOrder[]
 export function saveStagingOrders(orders: StagingRebalanceOrder[], portfolioId?: string): void {
   if (typeof localStorage === 'undefined') return;
   try {
-    localStorage.setItem(getStagingStorageKey(portfolioId), JSON.stringify(orders));
+    const serialized = JSON.stringify(orders);
+    localStorage.setItem(getStagingStorageKey(portfolioId), serialized);
+    if (!portfolioId || portfolioId === 'portfolio_primary') {
+      localStorage.setItem(STAGING_STORAGE_KEY, serialized);
+    }
   } catch (err) {
     console.error('Failed to save staging orders to localStorage', err);
   }
@@ -141,7 +180,10 @@ export function clearStagingOrders(portfolioId?: string): void {
   try {
     if (portfolioId) {
       localStorage.removeItem(getStagingStorageKey(portfolioId));
-      localStorage.removeItem(STAGING_STORAGE_KEY);
+      localStorage.removeItem(getStagingMetaKey(portfolioId));
+      if (portfolioId === 'portfolio_primary') {
+        localStorage.removeItem(STAGING_STORAGE_KEY);
+      }
       return;
     }
     localStorage.removeItem(STAGING_STORAGE_KEY);
@@ -164,6 +206,7 @@ export interface RebalanceOptions {
   isFirstWednesdaySIP?: boolean;
   starterCapital?: number;
   universeFilters?: Partial<FilterSettings>;
+  goldBeesPrice?: number;
 }
 
 /**
@@ -199,28 +242,67 @@ export function generateRebalanceOrders(
   const additionalCap = Math.max(0, options.additionalCapital ?? (isFirstWed ? 25000 : 0));
   const starterCap = options.starterCapital ?? (additionalCap > 0 ? additionalCap : 25000);
 
-  // Build consistent live price map from universe so valuation, sells, trims, and buys use identical CMPs
-  const universePriceMap = new Map<string, number>();
+  // Build separate EOD Close map (for deterministic share sizing & equity valuation)
+  // and Live CMP map (restricted strictly to display / editable executionPrice).
+  const universeEodPriceMap = new Map<string, number>();
+  const universeLiveCmpMap = new Map<string, number>();
   universeStocks.forEach((s) => {
+    const upper = s.ticker.toUpperCase();
+    const eodClose = s.lastClose || s.cmp || 0;
     const liveCmp = s.cmp || s.lastClose || 0;
+    if (eodClose > 0) {
+      universeEodPriceMap.set(upper, eodClose);
+    }
     if (liveCmp > 0) {
-      universePriceMap.set(s.ticker.toUpperCase(), liveCmp);
+      universeLiveCmpMap.set(upper, liveCmp);
     }
   });
 
-  const getHoldingCmp = (h: HoldingPosition): number => {
-    return universePriceMap.get(h.ticker.toUpperCase()) || h.currentPrice || h.avgCostPrice || 0;
+  const getHoldingEodPrice = (h: HoldingPosition): number => {
+    return (
+      universeEodPriceMap.get(h.ticker.toUpperCase()) ||
+      h.lastClosePrice ||
+      h.currentPrice ||
+      h.avgCostPrice ||
+      0
+    );
   };
 
-  const getTargetCmp = (
+  const getHoldingLiveCmp = (h: HoldingPosition): number => {
+    return (
+      universeLiveCmpMap.get(h.ticker.toUpperCase()) ||
+      h.currentPrice ||
+      h.lastClosePrice ||
+      h.avgCostPrice ||
+      0
+    );
+  };
+
+  const getTargetEodPrice = (
+    t: { stock: StockRecord },
+    held?: HoldingPosition
+  ): number => {
+    return (
+      t.stock.lastClose ||
+      t.stock.cmp ||
+      universeEodPriceMap.get(t.stock.ticker.toUpperCase()) ||
+      held?.lastClosePrice ||
+      held?.currentPrice ||
+      held?.avgCostPrice ||
+      0
+    );
+  };
+
+  const getTargetLiveCmp = (
     t: { stock: StockRecord },
     held?: HoldingPosition
   ): number => {
     return (
       t.stock.cmp ||
       t.stock.lastClose ||
-      universePriceMap.get(t.stock.ticker.toUpperCase()) ||
+      universeLiveCmpMap.get(t.stock.ticker.toUpperCase()) ||
       held?.currentPrice ||
+      held?.lastClosePrice ||
       held?.avgCostPrice ||
       0
     );
@@ -228,7 +310,7 @@ export function generateRebalanceOrders(
 
   const availableCash = Math.max(0, ledger.availableCash || 0);
   const holdingsVal = ledger.holdings.reduce(
-    (acc, h) => acc + h.quantity * getHoldingCmp(h),
+    (acc, h) => acc + h.quantity * getHoldingEodPrice(h),
     0
   );
   const currentPortfolioEquity = holdingsVal + availableCash;
@@ -268,7 +350,8 @@ export function generateRebalanceOrders(
   // =========================================================================
   if (isDefensiveCash) {
     const goldStock = universeStocks.find((s) => s.ticker.toUpperCase() === 'GOLDBEES');
-    const goldPrice = goldStock?.cmp || goldStock?.lastClose || 126.5;
+    const goldEodPrice = goldStock?.lastClose || goldStock?.cmp || options.goldBeesPrice || 126.5;
+    const goldLiveCmp = goldStock?.cmp || goldStock?.lastClose || options.goldBeesPrice || 126.5;
 
     let equityLiquidationProceeds = 0;
 
@@ -276,8 +359,9 @@ export function generateRebalanceOrders(
     if (ledger.holdings.length > 0) {
       ledger.holdings.forEach((h) => {
         if (h.assetClass === 'GOLDBEES' || h.ticker.toUpperCase() === 'GOLDBEES') return;
-        const cmp = getHoldingCmp(h);
-        const proceeds = h.quantity * cmp;
+        const eodPrice = getHoldingEodPrice(h);
+        const liveCmp = getHoldingLiveCmp(h);
+        const proceeds = h.quantity * eodPrice;
         equityLiquidationProceeds += proceeds;
         orders.push({
           id: `order_exit_defensive_${h.ticker}_${Date.now()}`,
@@ -289,9 +373,9 @@ export function generateRebalanceOrders(
           targetQty: 0,
           deltaQty: -h.quantity,
           targetAllocationPct: 0,
-          estimatedPrice: cmp,
-          executionPrice: cmp,
-          orderValue: proceeds,
+          estimatedPrice: liveCmp,
+          executionPrice: liveCmp,
+          orderValue: h.quantity * liveCmp,
           status: 'Pending Confirmation',
           failureReason: 'None',
           selected: true,
@@ -309,7 +393,7 @@ export function generateRebalanceOrders(
     const goldBuyBudget = isStarterPortfolio
       ? effectivePortfolioEquity
       : availableCash + additionalCap + equityLiquidationProceeds;
-    const deltaGold = goldPrice > 0 ? Math.floor(goldBuyBudget / goldPrice) : 0;
+    const deltaGold = goldEodPrice > 0 ? Math.floor(goldBuyBudget / goldEodPrice) : 0;
 
     if (deltaGold >= 1) {
       orders.push({
@@ -322,9 +406,9 @@ export function generateRebalanceOrders(
         targetQty: curGoldQty + deltaGold,
         deltaQty: deltaGold,
         targetAllocationPct: 100,
-        estimatedPrice: goldPrice,
-        executionPrice: goldPrice,
-        orderValue: deltaGold * goldPrice,
+        estimatedPrice: goldLiveCmp,
+        executionPrice: goldLiveCmp,
+        orderValue: deltaGold * goldLiveCmp,
         status: 'Pending Confirmation',
         failureReason: 'None',
         selected: true,
@@ -367,8 +451,8 @@ export function generateRebalanceOrders(
 
       const target = targetMap.get(upperTicker);
       if (target) {
-        const cmp = getTargetCmp(target, h);
-        top10HeldValue += h.quantity * cmp;
+        const eodPrice = getTargetEodPrice(target, h);
+        top10HeldValue += h.quantity * eodPrice;
         return;
       }
 
@@ -376,17 +460,18 @@ export function generateRebalanceOrders(
       const qualifiedRank = rankInfo?.rank ?? null;
 
       if (qualifiedRank === null || qualifiedRank > 35) {
-        // Either dropped out of the Momentum Universe (failed hard gatekeeper) OR slipped > Rank #35 among qualified stocks
-        const cmp = getHoldingCmp(h);
-        const proceeds = h.quantity * cmp;
+        // Either dropped out of the Qualified Momentum Universe OR slipped > Rank #35 among qualified stocks
+        const eodPrice = getHoldingEodPrice(h);
+        const liveCmp = getHoldingLiveCmp(h);
+        const proceeds = h.quantity * eodPrice;
         sellProceeds += proceeds;
 
         const exitNote =
           qualifiedRank === null
             ? rankInfo?.disqualificationReason
-              ? `Exited Momentum Universe (${rankInfo.disqualificationReason})`
-              : 'Exited Momentum Universe (No longer qualifies in Nifty 500 filter)'
-            : `Rank dropped to #${qualifiedRank} of ${qualifiedPoolSize} (Below Top 35 buffer)`;
+              ? `Exited Momentum Universe — Dropped out of Qualified Universe (${rankInfo.disqualificationReason})`
+              : 'Exited Momentum Universe — Dropped out of Qualified Universe (No longer qualifies in Nifty 500 filter)'
+            : `Qualified Rank #${qualifiedRank} > Top 35 buffer (of ${qualifiedPoolSize})`;
 
         orders.push({
           id: `order_exit_${h.ticker}_${Date.now()}`,
@@ -398,9 +483,9 @@ export function generateRebalanceOrders(
           targetQty: 0,
           deltaQty: -h.quantity,
           targetAllocationPct: 0,
-          estimatedPrice: cmp,
-          executionPrice: cmp,
-          orderValue: proceeds,
+          estimatedPrice: liveCmp,
+          executionPrice: liveCmp,
+          orderValue: h.quantity * liveCmp,
           status: 'Pending Confirmation',
           failureReason: 'None',
           selected: true,
@@ -472,7 +557,7 @@ export function generateRebalanceOrders(
 
   let activeTargets = targetStockWeights.filter((t) => {
     const held = holdingsMap.get(t.stock.ticker.toUpperCase());
-    return getTargetCmp(t, held) > 0;
+    return getTargetEodPrice(t, held) > 0;
   });
   let effectiveWeightMap = computeEffectiveWeights(activeTargets);
 
@@ -480,10 +565,10 @@ export function generateRebalanceOrders(
     const nextActive = activeTargets.filter((t) => {
       const upper = t.stock.ticker.toUpperCase();
       if (holdingsMap.has(upper)) return true; // Never drop an already-held Top 10 leader
-      const cmp = getTargetCmp(t);
+      const eodPrice = getTargetEodPrice(t);
       const effWeight = effectiveWeightMap.get(upper) ?? 0;
       const slotCapital = allocatableTop10Equity * (effWeight / 100);
-      return cmp > 0 && slotCapital >= cmp;
+      return eodPrice > 0 && slotCapital >= eodPrice;
     });
     if (nextActive.length === activeTargets.length) break;
     activeTargets = nextActive;
@@ -496,7 +581,8 @@ export function generateRebalanceOrders(
   interface BuyCandidate {
     target: { stock: StockRecord; rank: number; targetWeightPct: number };
     holding?: HoldingPosition;
-    cmp: number;
+    eodPrice: number;
+    liveCmp: number;
     effectiveWeightPct: number;
     targetCapital: number;
     desiredCapitalDelta: number;
@@ -508,21 +594,22 @@ export function generateRebalanceOrders(
   activeTargets.forEach((t) => {
     const upperTicker = t.stock.ticker.toUpperCase();
     const holding = holdingsMap.get(upperTicker);
-    const cmp = getTargetCmp(t, holding);
-    if (cmp <= 0) return;
+    const eodPrice = getTargetEodPrice(t, holding);
+    const liveCmp = getTargetLiveCmp(t, holding);
+    if (eodPrice <= 0) return;
 
     const effectiveWeightPct = effectiveWeightMap.get(upperTicker) ?? t.targetWeightPct;
     const targetCapital = allocatableTop10Equity * (effectiveWeightPct / 100);
     const maxCapCapital = allocatableTop10Equity * (Math.max(25, effectiveWeightPct) / 100);
 
     if (holding && !isStarterPortfolio) {
-      const currentVal = holding.quantity * cmp;
-      // Keep at least 1 share of an already-held Top 10 leader (never accidentally liquidate to 0)
-      const targetShares = Math.max(1, Math.floor(targetCapital / cmp));
+      const currentVal = holding.quantity * eodPrice;
+      // Size targetShares strictly from finalized EOD close (never intraday cmp)
+      const targetShares = Math.max(1, Math.floor(targetCapital / eodPrice));
 
       if (targetShares < holding.quantity) {
         const delta = targetShares - holding.quantity; // negative trim
-        const released = Math.abs(delta) * cmp;
+        const released = Math.abs(delta) * eodPrice;
         trimProceeds += released;
 
         orders.push({
@@ -535,9 +622,9 @@ export function generateRebalanceOrders(
           targetQty: targetShares,
           deltaQty: delta,
           targetAllocationPct: effectiveWeightPct,
-          estimatedPrice: cmp,
-          executionPrice: cmp,
-          orderValue: released,
+          estimatedPrice: liveCmp,
+          executionPrice: liveCmp,
+          orderValue: Math.abs(delta) * liveCmp,
           status: 'Pending Confirmation',
           failureReason: 'None',
           selected: true,
@@ -548,7 +635,8 @@ export function generateRebalanceOrders(
         buyCandidates.push({
           target: t,
           holding,
-          cmp,
+          eodPrice,
+          liveCmp,
           effectiveWeightPct,
           targetCapital,
           desiredCapitalDelta: Math.max(0, targetCapital - currentVal),
@@ -558,7 +646,8 @@ export function generateRebalanceOrders(
     } else if (!holding) {
       buyCandidates.push({
         target: t,
-        cmp,
+        eodPrice,
+        liveCmp,
         effectiveWeightPct,
         targetCapital,
         desiredCapitalDelta: targetCapital,
@@ -568,7 +657,7 @@ export function generateRebalanceOrders(
   });
 
   // Phase 4: Allocate all BUYS and scale-ups strictly within realized spendable cash budget
-  // Hard invariant: sum(buy orders) <= spendableCash
+  // Hard invariant: sum(buy orders at eodPrice) <= spendableCash
   const spendableCash = isStarterPortfolio
     ? effectivePortfolioEquity
     : Math.max(0, availableCash + additionalCap + sellProceeds + trimProceeds);
@@ -584,14 +673,14 @@ export function generateRebalanceOrders(
   let remainingCash = spendableCash;
   const assignedBuyQtys = new Map<string, number>();
 
-  // Pass 4A: Floor allocation in rank priority order (#1 -> #10)
+  // Pass 4A: Floor allocation in rank priority order (#1 -> #10) strictly at finalized EOD close
   buyCandidates.forEach((c) => {
     const upper = c.target.stock.ticker.toUpperCase();
     const scaledDeltaCap = Math.min(remainingCash, c.desiredCapitalDelta * budgetScale);
-    const buyQty = Math.floor(scaledDeltaCap / c.cmp);
+    const buyQty = Math.floor(scaledDeltaCap / c.eodPrice);
     if (buyQty >= 1) {
       assignedBuyQtys.set(upper, buyQty);
-      remainingCash -= buyQty * c.cmp;
+      remainingCash -= buyQty * c.eodPrice;
     } else {
       assignedBuyQtys.set(upper, 0);
     }
@@ -603,8 +692,8 @@ export function generateRebalanceOrders(
       const upper = c.target.stock.ticker.toUpperCase();
       const assigned = assignedBuyQtys.get(upper) ?? 0;
       const scaledDeltaCap = c.desiredCapitalDelta * budgetScale;
-      const shortfall = scaledDeltaCap - assigned * c.cmp;
-      const fractionalRemainder = c.cmp > 0 ? shortfall / c.cmp : 0;
+      const shortfall = scaledDeltaCap - assigned * c.eodPrice;
+      const fractionalRemainder = c.eodPrice > 0 ? shortfall / c.eodPrice : 0;
       return { candidate: c, upper, shortfall, fractionalRemainder };
     })
     .filter((item) => item.fractionalRemainder >= 0.5)
@@ -614,10 +703,10 @@ export function generateRebalanceOrders(
     const { candidate: c, upper } = item;
     const assigned = assignedBuyQtys.get(upper) ?? 0;
     const existingQty = c.holding ? c.holding.quantity : 0;
-    const projectedVal = (existingQty + assigned + 1) * c.cmp;
-    if (c.cmp <= remainingCash && projectedVal <= c.maxCapCapital) {
+    const projectedVal = (existingQty + assigned + 1) * c.eodPrice;
+    if (c.eodPrice <= remainingCash && projectedVal <= c.maxCapCapital) {
       assignedBuyQtys.set(upper, assigned + 1);
-      remainingCash -= c.cmp;
+      remainingCash -= c.eodPrice;
     }
   }
 
@@ -627,7 +716,8 @@ export function generateRebalanceOrders(
     const buyQty = assignedBuyQtys.get(upper) ?? 0;
     if (buyQty < 1) return;
 
-    const orderCost = buyQty * c.cmp;
+    const eodOrderCost = buyQty * c.eodPrice;
+    const liveOrderValue = buyQty * c.liveCmp;
     if (c.holding) {
       const noteText = isFirstWed
         ? `1st Wed SIP Ingestion (+₹${additionalCap.toLocaleString('en-IN')}) • Scale to ${c.effectiveWeightPct}%`
@@ -645,9 +735,9 @@ export function generateRebalanceOrders(
         targetQty: c.holding.quantity + buyQty,
         deltaQty: buyQty,
         targetAllocationPct: c.effectiveWeightPct,
-        estimatedPrice: c.cmp,
-        executionPrice: c.cmp,
-        orderValue: orderCost,
+        estimatedPrice: c.liveCmp,
+        executionPrice: c.liveCmp,
+        orderValue: liveOrderValue,
         status: 'Pending Confirmation',
         failureReason: 'None',
         selected: true,
@@ -657,13 +747,13 @@ export function generateRebalanceOrders(
     } else {
       let noteText: string;
       if (isStarterPortfolio) {
-        noteText = `Starter Setup: Rank #${c.target.rank} Momentum Leader (${c.effectiveWeightPct}% = ₹${Math.round(orderCost).toLocaleString('en-IN')})`;
+        noteText = `Starter Setup: Rank #${c.target.rank} Momentum Leader (${c.effectiveWeightPct}% = ₹${Math.round(eodOrderCost).toLocaleString('en-IN')})`;
       } else if (isFirstWed) {
-        noteText = `1st Wed SIP Ingestion: New Rank #${c.target.rank} (${c.effectiveWeightPct}% = ₹${Math.round(orderCost).toLocaleString('en-IN')})`;
+        noteText = `1st Wed SIP Ingestion: New Rank #${c.target.rank} (${c.effectiveWeightPct}% = ₹${Math.round(eodOrderCost).toLocaleString('en-IN')})`;
       } else if (additionalCap > 0) {
-        noteText = `New Top 10 Leader: Rank #${c.target.rank} (+₹${Math.round(additionalCap).toLocaleString('en-IN')} inflow • ${c.effectiveWeightPct}% = ₹${Math.round(orderCost).toLocaleString('en-IN')})`;
+        noteText = `New Top 10 Leader: Rank #${c.target.rank} (+₹${Math.round(additionalCap).toLocaleString('en-IN')} inflow • ${c.effectiveWeightPct}% = ₹${Math.round(eodOrderCost).toLocaleString('en-IN')})`;
       } else {
-        noteText = `New Top 10 Leader: Rank #${c.target.rank} (${c.effectiveWeightPct}% = ₹${Math.round(orderCost).toLocaleString('en-IN')})`;
+        noteText = `New Top 10 Leader: Rank #${c.target.rank} (${c.effectiveWeightPct}% = ₹${Math.round(eodOrderCost).toLocaleString('en-IN')})`;
       }
 
       orders.push({
@@ -676,9 +766,9 @@ export function generateRebalanceOrders(
         targetQty: buyQty,
         deltaQty: buyQty,
         targetAllocationPct: c.effectiveWeightPct,
-        estimatedPrice: c.cmp,
-        executionPrice: c.cmp,
-        orderValue: orderCost,
+        estimatedPrice: c.liveCmp,
+        executionPrice: c.liveCmp,
+        orderValue: liveOrderValue,
         status: 'Pending Confirmation',
         failureReason: 'None',
         selected: true,

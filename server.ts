@@ -442,11 +442,13 @@ app.get('/api/macro/circuit-breakers', async (req, res) => {
       return res.json(macroCache.data);
     }
 
-    let n500Level = 22840.55;
-    let n500Ema200 = 23100.89;
-    let n500Dma200 = 23019.67;
-    let vixLevel = 11.39;
-    let breadthPct = 62.4;
+    let n500Level = 0;
+    let n500Ema200 = 0;
+    let n500Dma200 = 0;
+    let vixLevel = 0;
+    // Breadth (> 50 EMA) is computed authoritatively client-side from SQLite daily_ohlcv;
+    // avoid hardcoded static breadth percentages (e.g. 62.4%).
+    const breadthPct: number | null = null;
 
     // 1. Fetch Nifty 500 (^CRSLDX)
     try {
@@ -495,12 +497,12 @@ app.get('/api/macro/circuit-breakers', async (req, res) => {
       console.warn('[Macro API] India VIX fetch failed, using fallback:', e.message);
     }
 
-    // Calculate diffs and statuses (N500 < 200 SMA, VIX > 30, Breadth < 40%)
+    // Calculate diffs and statuses (N500 < 200 SMA, VIX > 30; true 50-EMA breadth computed from SQLite)
     const activeBenchmarkMa = n500Dma200; // 200 SMA
-    const n500DiffPct = Number((((n500Level - activeBenchmarkMa) / activeBenchmarkMa) * 100).toFixed(2));
-    const isBenchmarkTriggered = n500Level < activeBenchmarkMa;
+    const n500DiffPct = activeBenchmarkMa > 0 ? Number((((n500Level - activeBenchmarkMa) / activeBenchmarkMa) * 100).toFixed(2)) : 0;
+    const isBenchmarkTriggered = n500Level > 0 && activeBenchmarkMa > 0 && n500Level < activeBenchmarkMa;
     const isVixTriggered = vixLevel > 30;
-    const isBreadthTriggered = breadthPct < 40;
+    const isBreadthTriggered = breadthPct !== null && breadthPct < 40;
 
     const triggeredRules: string[] = [];
     if (isBenchmarkTriggered) triggeredRules.push(`NIFTY 500 (${n500Level}) < 200 SMA (${activeBenchmarkMa})`);
@@ -543,8 +545,13 @@ app.get('/api/macro/circuit-breakers', async (req, res) => {
         currentPct: breadthPct,
         exitThresholdPct: 40,
         reEntryThresholdPct: 40,
-        status: isBreadthTriggered ? 'BREAKDOWN' : 'HEALTHY',
-        label: isBreadthTriggered ? `Breadth Breakdown (< 40%)` : `Healthy Participation (≥ 40%)`,
+        status: breadthPct === null ? 'PENDING_EOD' : isBreadthTriggered ? 'BREAKDOWN' : 'HEALTHY',
+        label:
+          breadthPct === null
+            ? 'Pending SQLite EOD 50-EMA Breadth'
+            : isBreadthTriggered
+            ? 'Breadth Breakdown (< 40%)'
+            : 'Healthy Participation (≥ 40%)',
       },
     };
 

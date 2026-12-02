@@ -65,18 +65,25 @@ class MultiPortfolioStore {
   private syncStatus: CloudSyncStatus = 'syncing';
   private syncListeners: ((status: CloudSyncStatus, lastSync: Date | null) => void)[] = [];
   private lastSyncTime: Date | null = null;
+  private isSyncingLedgerEvent = false;
 
   constructor() {
     if (typeof window !== 'undefined') {
       window.addEventListener('online', () => this.handleNetworkChange(true));
       window.addEventListener('offline', () => this.handleNetworkChange(false));
       window.addEventListener('moneta_ledger_updated', () => {
-        const activeId = this.getActivePortfolioId();
-        const local = this.loadLocalLedger(activeId);
-        if (local) {
-          this.savePortfolioLedger(activeId, local).catch((err) => {
-            console.warn('Background sync of updated ledger failed:', err);
-          });
+        if (this.isSyncingLedgerEvent) return;
+        this.isSyncingLedgerEvent = true;
+        try {
+          const activeId = this.getActivePortfolioId();
+          const local = this.loadLocalLedger(activeId);
+          if (local) {
+            this.syncLedgerToCloud(activeId, local).catch((err) => {
+              console.warn('Background sync of updated ledger failed:', err);
+            });
+          }
+        } finally {
+          this.isSyncingLedgerEvent = false;
         }
       });
       // Boot auth session
@@ -378,13 +385,9 @@ class MultiPortfolioStore {
   }
 
   /**
-   * Save portfolio ledger state (Cloud + Local)
+   * Persist ledger state to Cloud Firestore without re-triggering local storage events
    */
-  public async savePortfolioLedger(portfolioId: string, ledger: PortfolioLedgerState): Promise<void> {
-    // 1. Instant local write
-    this.saveLocalLedger(portfolioId, ledger);
-
-    // 2. Cloud write
+  private async syncLedgerToCloud(portfolioId: string, ledger: PortfolioLedgerState): Promise<void> {
     try {
       this.updateSyncStatus('syncing');
       await setDoc(doc(db, `portfolios/${portfolioId}/data/ledger`), {
@@ -397,6 +400,17 @@ class MultiPortfolioStore {
       console.warn(`Failed persisting ledger to Firestore for ${portfolioId}:`, err);
       this.updateSyncStatus('offline');
     }
+  }
+
+  /**
+   * Save portfolio ledger state (Cloud + Local)
+   */
+  public async savePortfolioLedger(portfolioId: string, ledger: PortfolioLedgerState): Promise<void> {
+    // 1. Instant local write (do not re-emit moneta_ledger_updated to avoid listener recursion)
+    this.saveLocalLedger(portfolioId, ledger, false);
+
+    // 2. Cloud write
+    await this.syncLedgerToCloud(portfolioId, ledger);
   }
 
   /**
@@ -476,7 +490,7 @@ class MultiPortfolioStore {
     }
   }
 
-  private saveLocalLedger(portfolioId: string, ledger: PortfolioLedgerState): void {
+  private saveLocalLedger(portfolioId: string, ledger: PortfolioLedgerState, emitEvent = false): void {
     if (typeof localStorage === 'undefined') return;
     try {
       localStorage.setItem(`moneta_ledger_${portfolioId}`, JSON.stringify(ledger));
@@ -484,7 +498,9 @@ class MultiPortfolioStore {
       if (portfolioId === 'portfolio_primary' || portfolioId === 'live_portfolio_primary') {
         localStorage.setItem('moneta_portfolio_ledger_v1', JSON.stringify(ledger));
       }
-      window.dispatchEvent(new Event('moneta_ledger_updated'));
+      if (emitEvent && !this.isSyncingLedgerEvent) {
+        window.dispatchEvent(new Event('moneta_ledger_updated'));
+      }
     } catch (err) {
       console.error('Failed saving ledger to localStorage', err);
     }

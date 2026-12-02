@@ -25,10 +25,12 @@ import {
   loadStagingOrders,
   saveStagingOrders,
   clearStagingOrders,
+  loadStagingSnapshotMeta,
+  saveStagingSnapshotMeta,
   generateRebalanceOrders,
 } from '../utils/portfolioLedgerManager';
-import { rankMomentumUniverse } from '../utils/quantEngine';
-import { FilterSettings, StockRecord } from '../types';
+import { evaluateUniverseMomentum } from '../utils/quantEngine';
+import { EodMacroSnapshot, FilterSettings, StockRecord } from '../types';
 import { useMacroCircuitBreakers } from '../hooks/useMacroCircuitBreakers';
 import { RebalanceStagingGrid } from './staging/RebalanceStagingGrid';
 import { SummaryComparisonGuide } from './SummaryComparisonGuide';
@@ -40,6 +42,9 @@ interface StrategyCockpitViewProps {
   universeFilters?: Partial<FilterSettings>;
   monthlySipAmount?: number;
   onNavigateToLedger?: () => void;
+  eodTradeDate?: string;
+  isEodDataReady?: boolean;
+  eodMacroSnapshot?: EodMacroSnapshot | null;
 }
 
 export const StrategyCockpitView: React.FC<StrategyCockpitViewProps> = ({
@@ -49,9 +54,12 @@ export const StrategyCockpitView: React.FC<StrategyCockpitViewProps> = ({
   universeFilters,
   monthlySipAmount = 25000,
   onNavigateToLedger,
+  eodTradeDate,
+  isEodDataReady = false,
+  eodMacroSnapshot,
 }) => {
-  // Fetch real-time macro telemetry & circuit breakers
-  const macro = useMacroCircuitBreakers(undefined, universeStocks);
+  // Fetch finalized EOD macro telemetry & circuit breakers
+  const macro = useMacroCircuitBreakers(undefined, universeStocks, eodMacroSnapshot);
 
   // Additional Capital Prompt State (defaults to No — rebalance existing portfolio only)
   const [investMoreCapital, setInvestMoreCapital] = useState<boolean>(false);
@@ -67,11 +75,12 @@ export const StrategyCockpitView: React.FC<StrategyCockpitViewProps> = ({
     setCustomCapitalInput(String(defaultAmt));
   }, [monthlySipAmount, ledger.portfolioId]);
 
-  // Rebalance Staging Grid orders state
+  // Rebalance Staging Grid orders state (frozen execution snapshot)
   const [stagingOrders, setStagingOrders] = useState<StagingRebalanceOrder[]>([]);
+  const [snapshotEodDate, setSnapshotEodDate] = useState<string | undefined>(eodTradeDate);
   const stagingOrdersRef = useRef<StagingRebalanceOrder[]>([]);
-  const lastReconciledSigRef = useRef<string>('');
-  const lastPortfolioIdRef = useRef<string>(ledger.portfolioId);
+  const loadedPortfolioIdRef = useRef<string | null>(null);
+  const upgradedBootstrapRef = useRef<Record<string, boolean>>({});
   const [lastCommittedNotice, setLastCommittedNotice] = useState<{
     count: number;
     cashReleased: number;
@@ -79,16 +88,16 @@ export const StrategyCockpitView: React.FC<StrategyCockpitViewProps> = ({
     timestamp: string;
   } | null>(null);
 
-  // Calculate Total Portfolio Value using live universe CMPs (matching generateRebalanceOrders)
+  // Calculate Total Portfolio Value using EOD closes for consistent signal capital base
   const totalPortfolioEquity = useMemo(() => {
     const priceMap = new Map<string, number>();
     universeStocks.forEach((s) => {
-      const cmp = s.cmp || s.lastClose || 0;
-      if (cmp > 0) priceMap.set(s.ticker.toUpperCase(), cmp);
+      const eodClose = s.lastClose || s.cmp || 0;
+      if (eodClose > 0) priceMap.set(s.ticker.toUpperCase(), eodClose);
     });
     const holdingsVal = ledger.holdings.reduce((acc, h) => {
-      const liveCmp = priceMap.get(h.ticker.toUpperCase()) || h.currentPrice || h.avgCostPrice;
-      return acc + h.quantity * liveCmp;
+      const eodPrice = priceMap.get(h.ticker.toUpperCase()) || h.lastClosePrice || h.currentPrice || h.avgCostPrice;
+      return acc + h.quantity * eodPrice;
     }, 0);
     return holdingsVal + (ledger.availableCash || 0);
   }, [ledger, universeStocks]);
@@ -103,15 +112,18 @@ export const StrategyCockpitView: React.FC<StrategyCockpitViewProps> = ({
     ? additionalCapitalAmount
     : totalPortfolioEquity + activeAdditionalCapital;
 
-  // Canonical multi-timeframe Super-Trend ranking — identical to Momentum Universe tab
-  const rankedUniverse = useMemo(() => {
-    return rankMomentumUniverse(universeStocks, universeFilters);
+  // Canonical multi-timeframe Super-Trend ranking — identical to Momentum Universe tab:
+  // Excludes GOLDBEES/LIQUIDBEES, requires Triple Overlap + 52W High gatekeepers on EOD lastClose,
+  // sorted descending by compositeMomentumScore so ranks are strictly 1..N.
+  const qualifiedEval = useMemo(() => {
+    return evaluateUniverseMomentum(universeStocks, universeFilters);
   }, [universeStocks, universeFilters]);
+  const qualifiedRankedStocks = qualifiedEval.rankedStocks;
 
-  // Compute Rank-Decay Target Weights for Top 10 stocks:
+  // Compute Rank-Decay Target Weights strictly from qualifiedRankedStocks.slice(0, 10):
   // Formula: Wi = 1 / (Rank^0.65) normalized to 100%, capped at 25% single stock maximum
   const targetStockWeights = useMemo(() => {
-    const sorted = rankedUniverse.slice(0, 10);
+    const sorted = qualifiedRankedStocks.slice(0, 10);
     if (sorted.length === 0) return [];
 
     const rawWeights = sorted.map((_, idx) => 1 / Math.pow(idx + 1, 0.65));
@@ -143,9 +155,11 @@ export const StrategyCockpitView: React.FC<StrategyCockpitViewProps> = ({
       rank: idx + 1,
       targetWeightPct: Number(normWeights[idx].toFixed(2)),
     }));
-  }, [rankedUniverse]);
+  }, [qualifiedRankedStocks]);
 
-  // Helper to generate fresh genuine rebalance orders on demand
+  const activeEodAnchorDate = macro.eodTradeDate || eodTradeDate;
+
+  // Helper to generate fresh genuine rebalance orders on explicit demand
   const handleGenerateRebalanceOrders = (
     overrideCapital?: number,
     overrideInvestMore?: boolean,
@@ -169,131 +183,85 @@ export const StrategyCockpitView: React.FC<StrategyCockpitViewProps> = ({
         isFirstWednesdaySIP: false,
         starterCapital: cap,
         universeFilters,
+        goldBeesPrice: macro.goldBeesClose,
       }
     );
     stagingOrdersRef.current = orders;
     setStagingOrders(orders);
     saveStagingOrders(orders, ledger.portfolioId);
+    const snapDate = activeEodAnchorDate;
+    setSnapshotEodDate(snapDate);
+    saveStagingSnapshotMeta(
+      {
+        eodTradeDate: snapDate,
+        isEodAnchored: Boolean(isEodDataReady),
+        generatedAt: new Date().toISOString(),
+      },
+      ledger.portfolioId
+    );
   };
 
-  // Toggle simulation mode for analytical research (reactive effect reconciles staging orders)
+  const hasExecutedOrdersInBatch = useMemo(() => {
+    return stagingOrders.some((o) => o.status === 'Executed');
+  }, [stagingOrders]);
+
+  // Toggle simulation mode for analytical research (only recalculates if no fills executed yet)
   const handleToggleHypotheticalSimulation = (enable: boolean) => {
     setShowHypotheticalEquities(enable);
+    if (!stagingOrdersRef.current.some((o) => o.status === 'Executed')) {
+      handleGenerateRebalanceOrders(undefined, undefined, macro.isDefensiveCash && !enable);
+    }
   };
 
-  // Deterministic context signature for reactive reconciliation of staging recommendations
-  const rebalanceContextSignature = useMemo(() => {
-    const holdingsSig = ledger.holdings
-      .map((h) => `${h.ticker.toUpperCase()}:${h.quantity}`)
-      .sort()
-      .join(',');
-    const top10Sig = targetStockWeights
-      .map((t) => `${t.stock.ticker.toUpperCase()}@${Math.round((t.stock.cmp || t.stock.lastClose || 0) * 100)}`)
-      .join(',');
-    const filterSig = [
-      universeFilters?.mode ?? 'percentile',
-      universeFilters?.percentileThreshold ?? 10,
-      universeFilters?.topCountThreshold ?? 50,
-      universeFilters?.enforce52WHigh ?? true,
-      universeFilters?.maxDistance52WHighPct ?? 15,
-    ].join(':');
-
-    return [
-      ledger.portfolioId,
-      Math.round(ledger.availableCash || 0),
-      holdingsSig,
-      top10Sig,
-      macro.isDefensiveCash ? 'DEF' : 'RISK_ON',
-      showHypotheticalEquities ? 'SIM' : 'REAL',
-      additionalCapitalAmount,
-      investMoreCapital ? 'ADD_CAP' : 'EXISTING_ONLY',
-      filterSig,
-    ].join('|');
-  }, [
-    ledger.portfolioId,
-    ledger.availableCash,
-    ledger.holdings,
-    targetStockWeights,
-    macro.isDefensiveCash,
-    showHypotheticalEquities,
-    additionalCapitalAmount,
-    investMoreCapital,
-    universeFilters,
-  ]);
-
-  // Auto-evaluate & reconcile recommendations whenever portfolio holdings, universe rankings,
-  // macro regime, or capital settings change — purging any stale Pending orders while
-  // preserving legitimately Executed and valid Skipped / Circuit Locked entries.
+  // Load persisted staging snapshot on mount / portfolio switch, and ONLY auto-generate
+  // if no snapshot exists yet (never regenerate when ledger updates after partial fills or intraday cmp ticks).
   useEffect(() => {
-    if (universeStocks.length === 0 || targetStockWeights.length === 0) return;
-    if (lastReconciledSigRef.current === rebalanceContextSignature) return;
+    if (universeStocks.length === 0 || (targetStockWeights.length === 0 && !macro.isDefensiveCash)) return;
 
-    const portfolioSwitched = lastPortfolioIdRef.current !== ledger.portfolioId;
-    const isInitialLoad = lastReconciledSigRef.current === '';
-    lastReconciledSigRef.current = rebalanceContextSignature;
-    lastPortfolioIdRef.current = ledger.portfolioId;
+    const portfolioChanged = loadedPortfolioIdRef.current !== ledger.portfolioId;
+    if (portfolioChanged) {
+      loadedPortfolioIdRef.current = ledger.portfolioId;
+      const persisted = loadStagingOrders(ledger.portfolioId);
+      const meta = loadStagingSnapshotMeta(ledger.portfolioId);
 
-    const shouldBeDefensive = macro.isDefensiveCash && !showHypotheticalEquities;
-    const freshOrders = generateRebalanceOrders(
-      ledger,
-      universeStocks,
-      targetStockWeights,
-      {
-        isDefensiveCash: shouldBeDefensive,
-        additionalCapital: !isStarterPortfolio && investMoreCapital ? additionalCapitalAmount : 0,
-        isFirstWednesdaySIP: false,
-        starterCapital: additionalCapitalAmount,
-        universeFilters,
-      }
-    );
+      if (persisted && persisted.length > 0) {
+        stagingOrdersRef.current = persisted;
+        setStagingOrders(persisted);
+        setSnapshotEodDate(meta?.eodTradeDate || activeEodAnchorDate);
 
-    const existingSource =
-      isInitialLoad || portfolioSwitched
-        ? loadStagingOrders(ledger.portfolioId) || []
-        : stagingOrdersRef.current;
-
-    const freshSignalKeys = new Set(
-      freshOrders.map((o) => `${o.ticker.toUpperCase()}::${o.signalType}`)
-    );
-
-    // Preserve completed executions and still-relevant circuit-locked retries for this portfolio
-    const preservedOrders = existingSource.filter((o) => {
-      if (o.status === 'Executed') return true;
-      if (o.status === 'Skipped / Circuit Locked') {
-        if (shouldBeDefensive && o.assetClass === 'EQUITY' && o.signalType === 'BUY') {
-          return false;
+        // If the persisted batch was created before SQLite EOD finished warming up AND has zero fills,
+        // upgrade it once when SQLite EOD becomes ready.
+        if (
+          isEodDataReady &&
+          meta &&
+          !meta.isEodAnchored &&
+          !persisted.some((o) => o.status === 'Executed') &&
+          !upgradedBootstrapRef.current[ledger.portfolioId]
+        ) {
+          upgradedBootstrapRef.current[ledger.portfolioId] = true;
+          handleGenerateRebalanceOrders();
         }
-        return freshSignalKeys.has(`${o.ticker.toUpperCase()}::${o.signalType}`);
+        return;
       }
-      return false;
-    });
 
-    const lockedKeys = new Set(
-      preservedOrders
-        .filter((o) => o.status === 'Skipped / Circuit Locked')
-        .map((o) => `${o.ticker.toUpperCase()}::${o.signalType}`)
-    );
+      // No snapshot persisted yet for this portfolio -> generate initial immutable snapshot
+      handleGenerateRebalanceOrders();
+      return;
+    }
 
-    const mergedOrders = [
-      ...freshOrders.filter((o) => !lockedKeys.has(`${o.ticker.toUpperCase()}::${o.signalType}`)),
-      ...preservedOrders,
-    ];
-
-    stagingOrdersRef.current = mergedOrders;
-    setStagingOrders(mergedOrders);
-    saveStagingOrders(mergedOrders, ledger.portfolioId);
-  }, [
-    rebalanceContextSignature,
-    universeStocks,
-    targetStockWeights,
-    ledger,
-    isStarterPortfolio,
-    macro.isDefensiveCash,
-    showHypotheticalEquities,
-    additionalCapitalAmount,
-    investMoreCapital,
-    universeFilters,
-  ]);
+    // Same portfolio: only upgrade an un-executed pre-SQLite bootstrap snapshot once when SQLite EOD arrives
+    if (
+      isEodDataReady &&
+      !upgradedBootstrapRef.current[ledger.portfolioId] &&
+      !stagingOrdersRef.current.some((o) => o.status === 'Executed')
+    ) {
+      const meta = loadStagingSnapshotMeta(ledger.portfolioId);
+      if (meta && !meta.isEodAnchored) {
+        upgradedBootstrapRef.current[ledger.portfolioId] = true;
+        handleGenerateRebalanceOrders();
+      }
+    }
+  }, [ledger.portfolioId, isEodDataReady, universeStocks.length, targetStockWeights.length]);
 
   // Update staging orders with localStorage persistence
   const handleUpdateStagingOrders = (updated: StagingRebalanceOrder[]) => {
@@ -309,11 +277,22 @@ export const StrategyCockpitView: React.FC<StrategyCockpitViewProps> = ({
     setStagingOrders([]);
   };
 
-  // Handle Capital Change (reactive effect reconciles staging orders)
+  // Handle Capital Mode toggle (only regenerates if no orders have been executed yet in this batch)
+  const handleSetInvestMoreCapital = (enable: boolean) => {
+    setInvestMoreCapital(enable);
+    if (!stagingOrdersRef.current.some((o) => o.status === 'Executed')) {
+      handleGenerateRebalanceOrders(additionalCapitalAmount, enable);
+    }
+  };
+
+  // Handle Capital Amount change (only regenerates if no orders have been executed yet in this batch)
   const handleApplyCapital = (amount: number) => {
     if (isNaN(amount) || amount <= 0) return;
     setAdditionalCapitalAmount(amount);
     setCustomCapitalInput(String(amount));
+    if (!stagingOrdersRef.current.some((o) => o.status === 'Executed')) {
+      handleGenerateRebalanceOrders(amount, isStarterPortfolio ? false : investMoreCapital);
+    }
   };
 
   // Calculate Dynamic Cash Rebalance Preview based on SELECTED pending orders
@@ -357,7 +336,7 @@ export const StrategyCockpitView: React.FC<StrategyCockpitViewProps> = ({
     };
   }, [stagingOrders, ledger.availableCash, activeAdditionalCapital]);
 
-  // Identify any unheld Top 10 target stocks skipped because 1 share exceeded their target slot budget
+  // Identify any unheld Top 10 target stocks skipped because 1 share exceeded their target slot budget (sized on EOD close)
   const skippedUnaffordableTargets = useMemo(() => {
     if (macro.isDefensiveCash && !showHypotheticalEquities) return [];
     const heldTickers = new Set(ledger.holdings.map((h) => h.ticker.toUpperCase()));
@@ -366,14 +345,14 @@ export const StrategyCockpitView: React.FC<StrategyCockpitViewProps> = ({
       .filter((t) => {
         const upper = t.stock.ticker.toUpperCase();
         if (heldTickers.has(upper) || stagedTickers.has(upper)) return false;
-        const cmp = t.stock.cmp || t.stock.lastClose || 0;
+        const eodPrice = t.stock.lastClose || t.stock.cmp || 0;
         const slotCap = effectiveRebalanceCapital * (t.targetWeightPct / 100);
-        return cmp > 0 && cmp > slotCap;
+        return eodPrice > 0 && eodPrice > slotCap;
       })
       .map((t) => ({
         ticker: t.stock.ticker,
         rank: t.rank,
-        cmp: t.stock.cmp || t.stock.lastClose || 0,
+        cmp: t.stock.lastClose || t.stock.cmp || 0,
         slotCap: effectiveRebalanceCapital * (t.targetWeightPct / 100),
       }));
   }, [
@@ -430,12 +409,13 @@ export const StrategyCockpitView: React.FC<StrategyCockpitViewProps> = ({
               <Activity className="w-5 h-5" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 <span className="text-xs font-mono font-bold tracking-widest uppercase text-slate-400">
                   Mission Control Telemetry
                 </span>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-slate-800 text-slate-300">
-                  REAL-TIME MARKET HUD
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-slate-800 text-emerald-400 border border-slate-700 inline-flex items-center gap-1">
+                  <Calendar className="w-2.5 h-2.5" />
+                  <span>EOD Signal Session: {activeEodAnchorDate || 'Pending SQLite EOD'}</span>
                 </span>
               </div>
               <h2 className="text-lg font-black tracking-tight text-white flex items-center gap-2">
@@ -505,7 +485,11 @@ export const StrategyCockpitView: React.FC<StrategyCockpitViewProps> = ({
                   macro.benchmark.isTriggered ? 'bg-amber-950 text-amber-300 border border-amber-800' : 'bg-emerald-950 text-emerald-300 border border-emerald-800'
                 }`}
               >
-                {macro.benchmark.isTriggered ? 'BELOW 200 SMA' : 'BULLISH (&gt; 200 SMA)'}
+                {!macro.isEodLocked && macro.benchmark.indexLevel <= 0
+                  ? 'SYNCING EOD...'
+                  : macro.benchmark.isTriggered
+                  ? 'BELOW 200 SMA'
+                  : 'BULLISH (> 200 SMA)'}
               </span>
             </div>
             <div className="my-2 flex items-baseline justify-between">
@@ -535,15 +519,32 @@ export const StrategyCockpitView: React.FC<StrategyCockpitViewProps> = ({
               <span className="font-mono uppercase font-semibold">Market Breadth Health</span>
               <span
                 className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold ${
-                  macro.breadth.level < 40 ? 'bg-rose-950 text-rose-300 border border-rose-800' : 'bg-emerald-950 text-emerald-300 border border-emerald-800'
+                  macro.breadth.isTriggered
+                    ? 'bg-rose-950 text-rose-300 border border-rose-800'
+                    : !macro.isEodLocked
+                    ? 'bg-slate-800 text-slate-300 border border-slate-700'
+                    : 'bg-emerald-950 text-emerald-300 border border-emerald-800'
                 }`}
               >
-                {macro.breadth.level < 40 ? 'DEFENSIVE MODE' : 'ACTIVE RISK-ON'}
+                {!macro.isEodLocked && !macro.breadth.totalCount
+                  ? 'SYNCING 50-EMA...'
+                  : macro.breadth.isTriggered
+                  ? 'DEFENSIVE MODE'
+                  : 'ACTIVE RISK-ON'}
               </span>
             </div>
             <div className="my-2 flex items-baseline justify-between">
-              <div className="text-3xl font-black font-mono text-white">
-                {macro.breadth.level.toFixed(1)}%
+              <div>
+                <div className="text-3xl font-black font-mono text-white">
+                  {!macro.isEodLocked && !macro.breadth.totalCount
+                    ? '—'
+                    : `${macro.breadth.level.toFixed(1)}%`}
+                </div>
+                {macro.breadth.totalCount ? (
+                  <div className="text-[11px] font-mono text-slate-400">
+                    {macro.breadth.aboveCount} / {macro.breadth.totalCount} stocks &ge; 50 EMA
+                  </div>
+                ) : null}
               </div>
               <div className="text-xs font-mono text-slate-400">
                 Exit &lt; <strong>40%</strong> • Re-entry &ge; <strong>40%</strong>
@@ -567,6 +568,94 @@ export const StrategyCockpitView: React.FC<StrategyCockpitViewProps> = ({
 
       {/* 1. STRATEGY RULES & QUANT SPECIFICATION MATRIX */}
       <SummaryComparisonGuide defaultOpen={false} />
+
+      {/* 1B. QUALIFIED MOMENTUM UNIVERSE RANKING (MATCHES MOMENTUM UNIVERSE 1..N) */}
+      <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-4 sm:p-5 space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <div className="flex items-center gap-2 flex-wrap">
+              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                <Layers className="w-4 h-4 text-emerald-600" />
+                <span>Qualified Momentum Universe ({qualifiedRankedStocks.length} Leaders)</span>
+              </h3>
+              {activeEodAnchorDate && (
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-slate-900 text-emerald-400">
+                  EOD Signal Session: {activeEodAnchorDate}
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Hard-filtered on finalized EOD Close (Triple Overlap + 52W High gatekeeper, excluding GOLDBEES/LIQUIDBEES) • Ranks #1–#{Math.max(1, qualifiedRankedStocks.length)} • Top 10 target weights &amp; Top 35 retention buffer.
+            </p>
+          </div>
+          <div className="text-[11px] font-mono text-slate-600 bg-slate-100 px-2.5 py-1 rounded-lg border border-slate-200 shrink-0">
+            Top 10 Targets: <strong>{targetStockWeights.length}</strong> / Qualified: <strong>{qualifiedRankedStocks.length}</strong>
+          </div>
+        </div>
+
+        {qualifiedRankedStocks.length === 0 ? (
+          <div className="text-xs text-slate-500 py-3 text-center bg-slate-50 rounded-xl border border-slate-100">
+            No constituents currently pass all hard Momentum Universe gatekeepers.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2">
+            {qualifiedRankedStocks.map((stock, idx) => {
+              const rank = idx + 1;
+              const targetEntry = targetStockWeights.find(
+                (t) => t.stock.ticker.toUpperCase() === stock.ticker.toUpperCase()
+              );
+              const isHeld = ledger.holdings.some(
+                (h) => h.ticker.toUpperCase() === stock.ticker.toUpperCase()
+              );
+              const eodClose = stock.lastClose || stock.cmp;
+              return (
+                <div
+                  key={stock.ticker}
+                  className={`p-2.5 rounded-xl border text-xs flex items-center justify-between gap-2 ${
+                    rank <= 10
+                      ? 'bg-emerald-50/50 border-emerald-200/90'
+                      : rank <= 35
+                      ? 'bg-slate-50 border-slate-200'
+                      : 'bg-amber-50/40 border-amber-200'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="px-1.5 py-0.5 rounded bg-slate-900 text-white font-mono text-[10px] font-bold">
+                        #{rank}
+                      </span>
+                      <span className="font-bold text-slate-900 truncate">{stock.ticker}</span>
+                      {isHeld && (
+                        <span className="px-1.5 py-0.2 rounded bg-indigo-100 text-indigo-800 text-[9px] font-bold">
+                          HELD
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[10px] text-slate-500 font-mono mt-1">
+                      EOD ₹{eodClose.toLocaleString('en-IN', { maximumFractionDigits: 1 })} • Score{' '}
+                      {(stock.compositeMomentumScore ?? 0).toFixed(1)}
+                    </div>
+                  </div>
+                  <div className="text-right font-mono shrink-0">
+                    {targetEntry ? (
+                      <div className="text-[11px] font-bold text-emerald-700">
+                        {targetEntry.targetWeightPct.toFixed(1)}%
+                      </div>
+                    ) : (
+                      <div className="text-[10px] font-semibold text-slate-500">
+                        {rank <= 35 ? 'Buffer' : '> #35'}
+                      </div>
+                    )}
+                    <div className="text-[10px] text-slate-400">
+                      {(stock.pctFrom52WHigh ?? 0).toFixed(1)}% 52W
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
 
       {/* 2. WEDNESDAY REBALANCE SECTION: CONTEXTUAL RECOMMENDATIONS & STAGING GRID */}
       <div className="space-y-4">
@@ -682,7 +771,7 @@ export const StrategyCockpitView: React.FC<StrategyCockpitViewProps> = ({
                   <div className="inline-flex items-center bg-slate-950/70 p-1 rounded-xl border border-slate-700/80 self-start">
                     <button
                       type="button"
-                      onClick={() => setInvestMoreCapital(false)}
+                      onClick={() => handleSetInvestMoreCapital(false)}
                       className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
                         !investMoreCapital
                           ? 'bg-amber-400 text-slate-950 shadow-xs'
@@ -693,7 +782,7 @@ export const StrategyCockpitView: React.FC<StrategyCockpitViewProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => setInvestMoreCapital(true)}
+                      onClick={() => handleSetInvestMoreCapital(true)}
                       className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
                         investMoreCapital
                           ? 'bg-emerald-400 text-slate-950 shadow-xs'
@@ -862,6 +951,8 @@ export const StrategyCockpitView: React.FC<StrategyCockpitViewProps> = ({
               onNavigateToLedger={onNavigateToLedger}
               cashPreview={cashPreview}
               additionalCapital={activeAdditionalCapital}
+              eodTradeDate={activeEodAnchorDate}
+              snapshotEodDate={snapshotEodDate}
             />
           </div>
         ) : (

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Layers } from 'lucide-react';
+import { Layers, Calendar } from 'lucide-react';
 import { NSEIndexKey } from '../types';
 import { NSE_INDEX_OPTIONS } from '../data/nifty500Data';
 
@@ -8,6 +8,7 @@ interface IndexSelectorBarProps {
   onSelectIndex: (indexKey: NSEIndexKey) => void;
   stockCount: number;
   winnerCount: number;
+  eodTradeDate?: string;
 }
 
 export const IndexSelectorBar: React.FC<IndexSelectorBarProps> = ({
@@ -15,6 +16,7 @@ export const IndexSelectorBar: React.FC<IndexSelectorBarProps> = ({
   onSelectIndex,
   stockCount,
   winnerCount,
+  eodTradeDate,
 }) => {
   return (
     <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs px-5 py-3.5 transition-all">
@@ -25,10 +27,18 @@ export const IndexSelectorBar: React.FC<IndexSelectorBarProps> = ({
             <Layers className="w-4 h-4 text-emerald-400" />
           </div>
           <div>
-            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-600">
-              Benchmark Index Universe
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-600">
+                Benchmark Index Universe
+              </span>
+              {eodTradeDate && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-slate-900 text-emerald-400">
+                  <Calendar className="w-2.5 h-2.5" />
+                  <span>EOD Signal Session: {eodTradeDate}</span>
+                </span>
+              )}
             </div>
-            <div className="text-xs font-semibold text-slate-800 flex items-center gap-2">
+            <div className="text-xs font-semibold text-slate-800 flex items-center gap-2 mt-0.5">
               <span>{stockCount} Verified Constituents</span>
               <span className="text-slate-300">•</span>
               <span className="text-emerald-700 font-bold">{winnerCount} Qualified Leaders</span>

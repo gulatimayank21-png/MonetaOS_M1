@@ -83,23 +83,18 @@ export const StockDetailModal: React.FC<StockDetailModalProps> = ({
       }
 
       const d = json.data;
-      const changePct = Number((((d.cmp - d.lastClose) / d.lastClose) * 100).toFixed(1));
+      const eodClose = stock.lastClose || d.lastClose;
+      const changePct = eodClose > 0 ? Number((((d.cmp - eodClose) / eodClose) * 100).toFixed(1)) : 0;
 
       if (onUpdateStock) {
         onUpdateStock({
           ticker: stock.ticker,
-          lastClose: d.lastClose,
           cmp: d.cmp,
           cmpChangePct: changePct,
-          high52w: d.high52w,
-          low52w: d.low52w,
-          return1M: d.return1M,
-          return3M: d.return3M,
-          return1Y: d.return1Y,
         });
       }
 
-      setLiveSuccessMsg(`Live quote synced! CMP: ₹${d.cmp.toLocaleString('en-IN')} (Last Close: ₹${d.lastClose.toLocaleString('en-IN')})`);
+      setLiveSuccessMsg(`Live quote synced! CMP: ₹${d.cmp.toLocaleString('en-IN')} (EOD Anchor: ₹${eodClose.toLocaleString('en-IN')})`);
       setTimeout(() => setLiveSuccessMsg(null), 4000);
     } catch (err: any) {
       setLiveErrorMsg(`Live sync error: ${err.message}`);

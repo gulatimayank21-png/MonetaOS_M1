@@ -49,6 +49,8 @@ interface RebalanceStagingGridProps {
     finalBuffer: number;
   };
   additionalCapital?: number;
+  eodTradeDate?: string;
+  snapshotEodDate?: string;
 }
 
 export const RebalanceStagingGrid: React.FC<RebalanceStagingGridProps> = ({
@@ -61,6 +63,8 @@ export const RebalanceStagingGrid: React.FC<RebalanceStagingGridProps> = ({
   onNavigateToLedger,
   cashPreview,
   additionalCapital = 0,
+  eodTradeDate,
+  snapshotEodDate,
 }) => {
   // Tab view: 'RETRY_QUEUE' | 'COMPLETED' | 'ALL'
   const [activeTab, setActiveTab] = useState<'RETRY_QUEUE' | 'COMPLETED' | 'ALL'>('RETRY_QUEUE');
@@ -342,8 +346,9 @@ export const RebalanceStagingGrid: React.FC<RebalanceStagingGridProps> = ({
             <h3 className="font-bold text-slate-950 text-base sm:text-lg">
               Wednesday Rebalance Staging Grid
             </h3>
-            <span className="px-2.5 py-0.5 rounded-full text-xs font-mono font-bold bg-slate-900 text-emerald-400">
-              Reconciliation &amp; Daily Retry Engine
+            <span className="px-2.5 py-0.5 rounded-full text-xs font-mono font-bold bg-slate-900 text-emerald-400 inline-flex items-center gap-1">
+              <Lock className="w-3 h-3" />
+              <span>Locked EOD Snapshot • {snapshotEodDate || eodTradeDate || 'EOD'}</span>
             </span>
           </div>
           <p className="text-xs text-slate-500 mt-1">
@@ -365,7 +370,7 @@ export const RebalanceStagingGrid: React.FC<RebalanceStagingGridProps> = ({
             title="Re-run quantitative rules and generate fresh Wednesday orders"
           >
             <RotateCcw className="w-3.5 h-3.5 text-slate-500" />
-            <span>New Rebalance Cycle</span>
+            <span>Generate New Cycle / Reset</span>
           </button>
 
           {lockedCount > 0 && (

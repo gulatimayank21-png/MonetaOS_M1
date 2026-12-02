@@ -1,11 +1,12 @@
 import React from 'react';
 import { ShieldCheck, ShieldAlert, Activity, TrendingUp, BarChart2 } from 'lucide-react';
 import { useMacroCircuitBreakers } from '../hooks/useMacroCircuitBreakers';
-import { CircuitBreakersConfig, StockRecord } from '../types';
+import { CircuitBreakersConfig, EodMacroSnapshot, StockRecord } from '../types';
 
 interface CircuitBreakersCardProps {
   customConfig?: CircuitBreakersConfig;
   universeStocks?: StockRecord[];
+  eodMacroSnapshot?: EodMacroSnapshot | null;
   variant?: 'card' | 'banner';
   className?: string;
   id?: string;
@@ -14,11 +15,12 @@ interface CircuitBreakersCardProps {
 export const CircuitBreakersCard: React.FC<CircuitBreakersCardProps> = ({
   customConfig,
   universeStocks,
+  eodMacroSnapshot,
   variant = 'card',
   className = '',
   id = 'macro-circuit-breakers-card',
 }) => {
-  const macro = useMacroCircuitBreakers(customConfig, universeStocks);
+  const macro = useMacroCircuitBreakers(customConfig, universeStocks, eodMacroSnapshot);
 
   const isAllClear = !macro.isDefensiveCash;
 
@@ -58,7 +60,10 @@ export const CircuitBreakersCard: React.FC<CircuitBreakersCardProps> = ({
                 </span>
               </div>
               <p className="text-[11px] text-slate-500 mt-0.5">
-                Evaluates Benchmark {macro.benchmark.activeMaLabel || '200 SMA'}, India VIX Spike, and Nifty 500 Market Breadth in real time.
+                Evaluates Benchmark {macro.benchmark.activeMaLabel || '200 SMA'}, India VIX Spike, and Nifty 500 Market Breadth{' '}
+                {macro.isEodLocked && macro.eodTradeDate
+                  ? `strictly from finalized EOD session (${macro.eodTradeDate}).`
+                  : 'anchored to finalized EOD close.'}
               </p>
             </div>
           </div>
@@ -145,18 +150,30 @@ export const CircuitBreakersCard: React.FC<CircuitBreakersCardProps> = ({
                 </span>
                 <span
                   className={`font-bold px-1.5 py-0.2 rounded text-[9px] ${
-                    macro.breadth.isTriggered ? 'bg-rose-100 text-rose-700' : 'bg-emerald-100 text-emerald-700'
+                    macro.breadth.isTriggered
+                      ? 'bg-rose-100 text-rose-700'
+                      : !macro.isEodLocked
+                      ? 'bg-slate-100 text-slate-600'
+                      : 'bg-emerald-100 text-emerald-700'
                   }`}
                 >
-                  {macro.breadth.isTriggered ? 'Breakdown (< 40%)' : 'Healthy (Pass ≥ 40%)'}
+                  {!macro.isEodLocked && !macro.breadth.totalCount
+                    ? 'Syncing 50-EMA...'
+                    : macro.breadth.isTriggered
+                    ? 'Breakdown (< 40%)'
+                    : 'Healthy (Pass ≥ 40%)'}
                 </span>
               </div>
               <div className="mt-1 flex items-baseline justify-between">
                 <span className="text-xs sm:text-sm font-mono font-bold text-slate-900">
-                  {macro.breadth.level.toFixed(1)}%
+                  {!macro.isEodLocked && !macro.breadth.totalCount
+                    ? '—'
+                    : `${macro.breadth.level.toFixed(1)}%`}
                 </span>
                 <span className="text-[10px] text-slate-500 font-mono">
-                  Gate: &ge; {macro.breadth.thresholdOrMa}%
+                  {macro.breadth.totalCount
+                    ? `${macro.breadth.aboveCount}/${macro.breadth.totalCount} • Gate: ≥ ${macro.breadth.thresholdOrMa}%`
+                    : `Gate: ≥ ${macro.breadth.thresholdOrMa}%`}
                 </span>
               </div>
               <div className="mt-0.5 text-[9.5px] text-slate-400 font-sans">

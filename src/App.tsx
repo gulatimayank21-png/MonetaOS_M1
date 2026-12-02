@@ -161,7 +161,8 @@ export default function App() {
           const computed = metricsMap.get(key);
           if (computed) {
             const lastClose = computed.lastClose || stock.lastClose;
-            const cmp = computed.cmp || stock.cmp;
+            // Preserve live intraday CMP if already fetched for display, otherwise anchor to EOD close
+            const cmp = stock.cmp && stock.cmp !== stock.lastClose ? stock.cmp : computed.cmp || lastClose;
             const cmpChangePct = lastClose > 0 ? Number((((cmp - lastClose) / lastClose) * 100).toFixed(1)) : 0;
             return {
               ...stock,
@@ -173,6 +174,8 @@ export default function App() {
               return1M: computed.return1M,
               return3M: computed.return3M,
               return1Y: computed.return1Y,
+              previousReturn1M: computed.previousReturn1M ?? stock.previousReturn1M,
+              previousReturn3M: computed.previousReturn3M ?? stock.previousReturn3M,
             };
           }
           return stock;
@@ -246,17 +249,14 @@ export default function App() {
                   const key = stock.ticker.toUpperCase();
                   const live = quotesMap[key];
                   if (live) {
-                    const changePct = Number((((live.cmp - live.lastClose) / live.lastClose) * 100).toFixed(1));
+                    const eodClose = stock.lastClose || live.lastClose;
+                    const cmp = live.cmp || eodClose;
+                    const changePct = eodClose > 0 ? Number((((cmp - eodClose) / eodClose) * 100).toFixed(1)) : 0;
+                    // Strictly restrict live quotes to display CMP & intraday change — never mutate EOD signals/returns
                     return {
                       ...stock,
-                      lastClose: live.lastClose,
-                      cmp: live.cmp,
+                      cmp,
                       cmpChangePct: changePct,
-                      high52w: live.high52w,
-                      low52w: live.low52w,
-                      return1M: live.return1M,
-                      return3M: live.return3M,
-                      return1Y: live.return1Y,
                     };
                   }
                   return stock;
@@ -492,17 +492,14 @@ export default function App() {
           const live = quotesMap[key];
           if (live) {
             updatedCount++;
-            const changePct = Number((((live.cmp - live.lastClose) / live.lastClose) * 100).toFixed(1));
+            const eodClose = stock.lastClose || live.lastClose;
+            const cmp = live.cmp || eodClose;
+            const changePct = eodClose > 0 ? Number((((cmp - eodClose) / eodClose) * 100).toFixed(1)) : 0;
+            // Strictly restrict live quotes to display CMP & intraday change — never mutate EOD signals/returns
             return {
               ...stock,
-              lastClose: live.lastClose,
-              cmp: live.cmp,
+              cmp,
               cmpChangePct: changePct,
-              high52w: live.high52w,
-              low52w: live.low52w,
-              return1M: live.return1M,
-              return3M: live.return3M,
-              return1Y: live.return1Y,
             };
           }
           return stock;
@@ -526,12 +523,18 @@ export default function App() {
     }
   }, [rawStocks]);
 
-  // Single stock live updater (from detail modal)
+  // Single stock live updater (from detail modal) — restricts live ticks strictly to display CMP
   const handleUpdateStock = useCallback((updatedData: Partial<StockRecord> & { ticker: string }) => {
+    const cmpPatch = (s: StockRecord): StockRecord => {
+      const eodClose = s.lastClose || updatedData.lastClose || s.cmp;
+      const cmp = updatedData.cmp ?? s.cmp;
+      const cmpChangePct = eodClose > 0 ? Number((((cmp - eodClose) / eodClose) * 100).toFixed(1)) : 0;
+      return { ...s, cmp, cmpChangePct };
+    };
     setAllStocks((prev) =>
-      prev.map((s) => (s.ticker === updatedData.ticker ? { ...s, ...updatedData } : s))
+      prev.map((s) => (s.ticker === updatedData.ticker ? cmpPatch(s) : s))
     );
-    setSelectedStock((prev) => (prev && prev.ticker === updatedData.ticker ? { ...prev, ...updatedData } : prev));
+    setSelectedStock((prev) => (prev && prev.ticker === updatedData.ticker ? cmpPatch(prev) : prev));
   }, []);
 
   // Live Refresh simulation: refreshes the 15-min delayed CMP while keeping Last Completed Session Close as the Quant benchmark
@@ -648,6 +651,9 @@ export default function App() {
             universeFilters={filters}
             monthlySipAmount={activeMeta.monthlySipAmount ?? 25000}
             onNavigateToLedger={() => setActiveView('ledger')}
+            eodTradeDate={dataFetchInfo.dbTradeDate}
+            isEodDataReady={dbSync.status === 'ready' && Boolean(dbSync.latestComputedMetrics?.length)}
+            eodMacroSnapshot={dbSync.eodMacroSnapshot}
           />
         )}
 
@@ -660,12 +666,14 @@ export default function App() {
               onSelectIndex={(idx) => setSelectedIndex(idx)}
               stockCount={rawStocks.length}
               winnerCount={overlappingWinners.length}
+              eodTradeDate={dataFetchInfo.dbTradeDate}
             />
 
             {/* Macro Circuit Breakers Live Status Card - Visible at all times */}
             <CircuitBreakersCard
               variant="banner"
               universeStocks={allStocks}
+              eodMacroSnapshot={dbSync.eodMacroSnapshot}
               className="mb-3.5"
             />
 

@@ -20,7 +20,8 @@ import type {
   ErrorResponse,
   DbStatusData,
 } from '../workers/dbWorker';
-import { BacktestConfig, BacktestSummary, ComputedStockMetric } from '../types';
+import { BacktestConfig, BacktestSummary, ComputedStockMetric, EodMacroSnapshot } from '../types';
+import { publishEodMacroSnapshot } from './useMacroCircuitBreakers';
 import {
   APP_DB_VERSION,
   DB_DOWNLOAD_URL,
@@ -40,6 +41,7 @@ export interface UseHistoricalDataSyncReturn {
   deltaSync: DeltaSyncResult | null;
   hasCachedData: boolean;
   latestComputedMetrics: ComputedStockMetric[] | null;
+  eodMacroSnapshot: EodMacroSnapshot | null;
   latestReleaseVersion: string;
   isCheckingRelease: boolean;
   startWarmup: (forceDownload?: boolean, customVersion?: string, customDownloadUrl?: string) => void;
@@ -60,6 +62,7 @@ export function useHistoricalDataSync(): UseHistoricalDataSyncReturn {
   const [deltaSync, setDeltaSync] = useState<DeltaSyncResult | null>(null);
   const [hasCachedData, setHasCachedData] = useState<boolean>(false);
   const [latestComputedMetrics, setLatestComputedMetrics] = useState<ComputedStockMetric[] | null>(null);
+  const [eodMacroSnapshot, setEodMacroSnapshot] = useState<EodMacroSnapshot | null>(null);
   const [latestReleaseVersion, setLatestReleaseVersion] = useState<string>(APP_DB_VERSION);
   const [isCheckingRelease, setIsCheckingRelease] = useState<boolean>(false);
 
@@ -255,13 +258,18 @@ export function useHistoricalDataSync(): UseHistoricalDataSyncReturn {
         }
 
         case 'WARMUP_COMPLETE': {
-          const res = response as WarmupCompleteResponse;
+          const res = response as WarmupCompleteResponse & { eodMacroSnapshot?: EodMacroSnapshot };
           setDbStats(res.status);
           if (res.deltaSync) {
             setDeltaSync(res.deltaSync);
           }
           if (res.computedMetrics && res.computedMetrics.length > 0) {
             setLatestComputedMetrics(res.computedMetrics);
+          }
+          const snap = res.eodMacroSnapshot || res.status?.eodMacroSnapshot;
+          if (snap) {
+            setEodMacroSnapshot(snap);
+            publishEodMacroSnapshot(snap);
           }
           setStatus('ready');
           setProgress(100);
@@ -289,11 +297,16 @@ export function useHistoricalDataSync(): UseHistoricalDataSyncReturn {
         }
 
         case 'SYNC_DELTAS_RESULT': {
-          const res = response as SyncDeltasResultResponse;
+          const res = response as SyncDeltasResultResponse & { eodMacroSnapshot?: EodMacroSnapshot };
           setDbStats(res.status);
           setDeltaSync(res.result);
           if (res.computedMetrics && res.computedMetrics.length > 0) {
             setLatestComputedMetrics(res.computedMetrics);
+          }
+          const snap = res.eodMacroSnapshot || res.status?.eodMacroSnapshot;
+          if (snap) {
+            setEodMacroSnapshot(snap);
+            publishEodMacroSnapshot(snap);
           }
           if (pending) {
             pending.resolve(res.result);
@@ -303,9 +316,13 @@ export function useHistoricalDataSync(): UseHistoricalDataSyncReturn {
         }
 
         case 'LATEST_METRICS_RESULT': {
-          const res = response as LatestMetricsResultResponse;
+          const res = response as LatestMetricsResultResponse & { eodMacroSnapshot?: EodMacroSnapshot };
           if (res.metrics && res.metrics.length > 0) {
             setLatestComputedMetrics(res.metrics);
+          }
+          if (res.eodMacroSnapshot) {
+            setEodMacroSnapshot(res.eodMacroSnapshot);
+            publishEodMacroSnapshot(res.eodMacroSnapshot);
           }
           if (pending) {
             pending.resolve({
@@ -559,6 +576,7 @@ export function useHistoricalDataSync(): UseHistoricalDataSyncReturn {
     deltaSync,
     hasCachedData,
     latestComputedMetrics,
+    eodMacroSnapshot,
     latestReleaseVersion,
     isCheckingRelease,
     startWarmup,
