@@ -34,6 +34,8 @@ interface HeaderProps {
   onOpenDatabaseUpload?: () => void;
   onForceSyncExchange?: () => void;
   isSyncingLive?: boolean;
+  isUniverseLoading?: boolean;
+  isPortfolioLoading?: boolean;
   winnerCount: number;
 }
 
@@ -71,6 +73,8 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenDatabaseUpload,
   onForceSyncExchange,
   isSyncingLive,
+  isUniverseLoading = false,
+  isPortfolioLoading = false,
   winnerCount,
 }) => {
   const [isToolsOpen, setIsToolsOpen] = useState(false);
@@ -197,11 +201,15 @@ export const Header: React.FC<HeaderProps> = ({
                 <span className="hidden sm:inline text-xs font-bold">Portfolio Ledger</span>
               </div>
               <span
-                className={`px-1.5 py-0.2 rounded-full text-[9px] sm:text-[10px] font-mono font-bold shrink-0 ${
+                className={`px-1.5 py-0.2 rounded-full text-[9px] sm:text-[10px] font-mono font-bold shrink-0 inline-flex items-center justify-center min-w-[20px] ${
                   activeView === 'ledger' ? 'bg-slate-900 text-white' : 'bg-slate-200 text-slate-700'
                 }`}
               >
-                {holdingsCount ?? 11}
+                {isPortfolioLoading ? (
+                  <RefreshCw className={`w-2.5 h-2.5 animate-spin ${activeView === 'ledger' ? 'text-emerald-400' : 'text-slate-600'}`} />
+                ) : (
+                  holdingsCount ?? 11
+                )}
               </span>
             </button>
 
@@ -245,11 +253,15 @@ export const Header: React.FC<HeaderProps> = ({
                 <span className="hidden sm:inline text-xs font-bold">Momentum Universe</span>
               </div>
               <span
-                className={`px-1.5 py-0.2 rounded-full text-[9px] sm:text-[10px] font-mono font-bold shrink-0 ${
+                className={`px-1.5 py-0.2 rounded-full text-[9px] sm:text-[10px] font-mono font-bold shrink-0 inline-flex items-center justify-center min-w-[20px] ${
                   activeView === 'universe' ? 'bg-emerald-100 text-emerald-900' : 'bg-slate-200 text-slate-700'
                 }`}
               >
-                {winnerCount}
+                {isUniverseLoading ? (
+                  <RefreshCw className="w-2.5 h-2.5 animate-spin text-emerald-700" />
+                ) : (
+                  winnerCount
+                )}
               </span>
             </button>
           </nav>

@@ -148,47 +148,6 @@ export const StockDetailModal: React.FC<StockDetailModalProps> = ({
 
         {/* Modal Body */}
         <div className="p-5 space-y-5">
-          {/* Real-time Market Sync Banner */}
-          <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5 p-3 rounded-xl bg-slate-900 text-white border border-slate-800">
-            <div className="flex items-center gap-2">
-              <span className="flex h-2 w-2 relative">
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
-              </span>
-              <div>
-                <span className="text-xs font-semibold text-white block">
-                  Live Market Data Feed Available
-                </span>
-                <span className="text-[10px] text-slate-400">
-                  Connects to Yahoo Finance ({stock.ticker}.NS) for real-time CMP &amp; 52W metrics
-                </span>
-              </div>
-            </div>
-
-            <button
-              onClick={handleFetchLiveQuote}
-              disabled={isLoadingLive}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition-colors disabled:opacity-50"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${isLoadingLive ? 'animate-spin' : ''}`} />
-              <span>{isLoadingLive ? 'Fetching NSE...' : 'Fetch Live NSE Quote'}</span>
-            </button>
-          </div>
-
-          {liveSuccessMsg && (
-            <div className="p-2.5 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 text-xs font-medium flex items-center gap-2 animate-in fade-in">
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-              <span>{liveSuccessMsg}</span>
-            </div>
-          )}
-
-          {liveErrorMsg && (
-            <div className="p-2.5 rounded-lg bg-rose-50 text-rose-800 border border-rose-200 text-xs font-medium flex items-center gap-2 animate-in fade-in">
-              <XCircle className="w-4 h-4 text-rose-600 shrink-0" />
-              <span>{liveErrorMsg}</span>
-            </div>
-          )}
-
           {/* Broker-Grade Corporate Action Card (Zerodha / Angel One standard) */}
           {(corpActionRes.wasAdjusted || stock.corporateActionNote) && (
             <div className="p-3.5 rounded-xl bg-amber-50/80 border border-amber-200/90 text-amber-950 flex items-start gap-3 animate-in fade-in">
@@ -278,20 +237,16 @@ export const StockDetailModal: React.FC<StockDetailModalProps> = ({
               </div>
             </div>
 
-            {/* CMP 15-min delayed */}
+            {/* 52W Low */}
             <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
               <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">
-                CMP (15m Delayed)
+                52W Low
               </span>
               <div className="text-xl font-bold font-mono text-slate-900 mt-1">
-                ₹{stock.cmp.toLocaleString('en-IN', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}
+                ₹{(stock.low52w || stock.lastClose || stock.cmp).toLocaleString('en-IN', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}
               </div>
-              <div className="text-[10px] mt-0.5 flex items-center gap-1 font-mono font-semibold">
-                <span className={(stock.cmpChangePct || 0) >= 0 ? 'text-emerald-600' : 'text-rose-600'}>
-                  {(stock.cmpChangePct || 0) >= 0 ? '+' : ''}
-                  {(stock.cmpChangePct || 0).toFixed(1)}%
-                </span>
-                <span className="text-slate-400 font-normal">vs Last Close</span>
+              <div className="text-[10px] text-slate-500 mt-0.5 font-medium">
+                1-Year Trading Floor
               </div>
             </div>
 

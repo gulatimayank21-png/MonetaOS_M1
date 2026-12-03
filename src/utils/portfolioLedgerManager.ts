@@ -269,13 +269,7 @@ export function generateRebalanceOrders(
   };
 
   const getHoldingLiveCmp = (h: HoldingPosition): number => {
-    return (
-      universeLiveCmpMap.get(h.ticker.toUpperCase()) ||
-      h.currentPrice ||
-      h.lastClosePrice ||
-      h.avgCostPrice ||
-      0
-    );
+    return getHoldingEodPrice(h);
   };
 
   const getTargetEodPrice = (
@@ -297,15 +291,7 @@ export function generateRebalanceOrders(
     t: { stock: StockRecord },
     held?: HoldingPosition
   ): number => {
-    return (
-      t.stock.cmp ||
-      t.stock.lastClose ||
-      universeLiveCmpMap.get(t.stock.ticker.toUpperCase()) ||
-      held?.currentPrice ||
-      held?.lastClosePrice ||
-      held?.avgCostPrice ||
-      0
-    );
+    return getTargetEodPrice(t, held);
   };
 
   const availableCash = Math.max(0, ledger.availableCash || 0);
@@ -351,7 +337,7 @@ export function generateRebalanceOrders(
   if (isDefensiveCash) {
     const goldStock = universeStocks.find((s) => s.ticker.toUpperCase() === 'GOLDBEES');
     const goldEodPrice = goldStock?.lastClose || goldStock?.cmp || options.goldBeesPrice || 126.5;
-    const goldLiveCmp = goldStock?.cmp || goldStock?.lastClose || options.goldBeesPrice || 126.5;
+    const goldLiveCmp = goldEodPrice;
 
     let equityLiquidationProceeds = 0;
 
@@ -953,10 +939,11 @@ export function updateLedgerWithLiveQuotes(
   const updatedHoldings = ledger.holdings.map((h) => {
     const match = stockMap.get(h.ticker.toUpperCase());
     if (match) {
+      const eodClose = match.lastClose || match.cmp || h.lastClosePrice || h.currentPrice;
       return {
         ...h,
-        currentPrice: match.cmp || h.currentPrice,
-        lastClosePrice: match.lastClose || h.lastClosePrice,
+        currentPrice: eodClose,
+        lastClosePrice: eodClose,
         name: match.name || h.name,
         sector: match.sector || h.sector,
       };

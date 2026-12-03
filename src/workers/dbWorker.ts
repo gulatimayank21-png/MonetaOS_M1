@@ -80,6 +80,7 @@ export interface SyncDeltasRequest {
   type: 'SYNC_DELTAS';
   apiOrigin?: string;
   version?: string;
+  force?: boolean;
 }
 
 export interface ComputeLatestMetricsRequest {
@@ -1169,6 +1170,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
 
         const deltaResult = await syncLatestDeltas(dbInstance, {
           apiOrigin: syncReq.apiOrigin,
+          force: Boolean(syncReq.force),
           onProgress: (msg) => {
             self.postMessage({
               id,

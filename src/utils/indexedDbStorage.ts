@@ -12,7 +12,17 @@ const DB_NAME = 'MonetaHistoricalDB';
 const STORE_NAME = 'sqlite_store';
 const DB_VERSION = 1;
 const PRIMARY_KEY = 'nifty500_sqlite_binary';
+const DELTA_META_KEY = 'delta_sync_meta';
 const MIN_VALID_SIZE_BYTES = 1024 * 1024; // 1 MB
+
+export interface DeltaSyncMeta {
+  lastExpectedDate: string;
+  lastLocalMaxDate: string;
+  lastRemoteEndDate?: string;
+  etag?: string;
+  lastModified?: string;
+  checkedAt: number;
+}
 
 export interface StoredDatabaseRecord {
   id: string;
@@ -253,6 +263,7 @@ export async function clearDatabase(): Promise<void> {
         const transaction = db.transaction(STORE_NAME, 'readwrite');
         const store = transaction.objectStore(STORE_NAME);
         const request = store.delete(PRIMARY_KEY);
+        store.delete(DELTA_META_KEY);
 
         request.onsuccess = () => {
           resolve();
@@ -279,5 +290,69 @@ export async function clearDatabase(): Promise<void> {
   } catch (err) {
     console.error('Error in clearDatabase:', err);
     throw err;
+  }
+}
+
+/**
+ * Retrieves lightweight EOD delta sync check metadata (ETag / Last-Modified / last checked date).
+ * Safe no-op returning null if IndexedDB is unavailable (e.g. in Node tests).
+ */
+export async function getDeltaSyncMeta(): Promise<DeltaSyncMeta | null> {
+  if (!getIndexedDBFactory()) return null;
+  try {
+    const db = await openDB();
+    return await new Promise<DeltaSyncMeta | null>((resolve) => {
+      try {
+        const transaction = db.transaction(STORE_NAME, 'readonly');
+        const store = transaction.objectStore(STORE_NAME);
+        const request = store.get(DELTA_META_KEY);
+
+        request.onsuccess = () => {
+          const rec = request.result as (DeltaSyncMeta & { id?: string }) | undefined;
+          resolve(rec && rec.lastExpectedDate ? rec : null);
+        };
+        request.onerror = () => resolve(null);
+        transaction.oncomplete = () => db.close();
+        transaction.onerror = () => {
+          db.close();
+          resolve(null);
+        };
+      } catch {
+        db.close();
+        resolve(null);
+      }
+    });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Persists lightweight EOD delta sync check metadata to IndexedDB.
+ */
+export async function saveDeltaSyncMeta(meta: DeltaSyncMeta): Promise<void> {
+  if (!getIndexedDBFactory()) return;
+  try {
+    const db = await openDB();
+    await new Promise<void>((resolve) => {
+      try {
+        const transaction = db.transaction(STORE_NAME, 'readwrite');
+        const store = transaction.objectStore(STORE_NAME);
+        store.put({ id: DELTA_META_KEY, ...meta });
+        transaction.oncomplete = () => {
+          db.close();
+          resolve();
+        };
+        transaction.onerror = () => {
+          db.close();
+          resolve();
+        };
+      } catch {
+        db.close();
+        resolve();
+      }
+    });
+  } catch {
+    // Non-blocking metadata save failure
   }
 }

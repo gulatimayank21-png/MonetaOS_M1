@@ -107,7 +107,6 @@ export const StockTable: React.FC<StockTableProps> = ({
               <th className="py-2.5 px-3">Stock / Symbol</th>
               <th className="py-2.5 px-3">Sector &amp; Cap</th>
               <th className="py-2.5 px-3 text-right" title="Last Completed Trading Session Closing Price — Basis of all Quant momentum metrics">Last Close (₹)</th>
-              <th className="py-2.5 px-3 text-right" title="Current Market Price (15-min delayed) with intraday change vs last close">CMP (15m Delay)</th>
               <th className="py-2.5 px-3 text-right">52W Proximity</th>
               <th className="py-2.5 px-3 text-right">
                 <div className="relative group/scoreHead inline-flex items-center gap-1 cursor-help">
@@ -142,7 +141,7 @@ export const StockTable: React.FC<StockTableProps> = ({
           <tbody className="divide-y divide-slate-100 text-slate-700">
             {stocks.length === 0 ? (
               <tr>
-                <td colSpan={11} className="py-12 text-center text-slate-400">
+                <td colSpan={10} className="py-12 text-center text-slate-400">
                   <div className="max-w-xs mx-auto space-y-2">
                     <p className="font-semibold text-slate-600">No stocks match your current filter</p>
                     <p className="text-xs text-slate-400">
@@ -221,28 +220,6 @@ export const StockTable: React.FC<StockTableProps> = ({
                       </div>
                       <div className="text-[9px] text-slate-400 font-mono tracking-tight" title="Quant strategy calculations use this official session close">
                         EOD Close
-                      </div>
-                    </td>
-
-                    {/* CMP (15-min delayed) with Intraday Movement */}
-                    <td className="py-3 px-3 text-right">
-                      <div className="font-mono font-bold text-slate-800">
-                        ₹{stock.cmp.toLocaleString('en-IN', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}
-                      </div>
-                      <div className="flex items-center justify-end gap-1 mt-0.5">
-                        <span
-                          className={`text-[9px] font-mono font-semibold px-1 rounded ${
-                            (stock.cmpChangePct || 0) >= 0
-                              ? 'text-emerald-700 bg-emerald-50'
-                              : 'text-rose-700 bg-rose-50'
-                          }`}
-                        >
-                          {(stock.cmpChangePct || 0) >= 0 ? '+' : ''}
-                          {(stock.cmpChangePct || 0).toFixed(1)}%
-                        </span>
-                        <span className="text-[9px] text-slate-400 font-mono" title="15-min delayed market quote">
-                          15m
-                        </span>
                       </div>
                     </td>
 

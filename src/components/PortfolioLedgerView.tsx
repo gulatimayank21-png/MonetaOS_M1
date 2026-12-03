@@ -461,7 +461,7 @@ export const PortfolioLedgerView: React.FC<PortfolioLedgerViewProps> = ({
       'Entry Date',
       'Quantity',
       'Avg Cost Price',
-      'CMP',
+      'Last Close',
       'Current Value',
       'Unrealized PnL',
       'Unrealized PnL %',
@@ -1059,7 +1059,6 @@ export const PortfolioLedgerView: React.FC<PortfolioLedgerViewProps> = ({
             processedHoldings.map((h) => {
               const isGold = h.assetClass === 'GOLDBEES' || h.ticker === 'GOLDBEES';
               const isGain = h.unrealizedPnL >= 0;
-              const isDayGain = h.dayChangePct >= 0;
               const isLotsExpanded = expandedLotIds.has(h.id);
               const lotCount = h.lots && h.lots.length > 0 ? h.lots.length : 1;
 
@@ -1159,13 +1158,13 @@ export const PortfolioLedgerView: React.FC<PortfolioLedgerViewProps> = ({
                       </div>
                     </div>
 
-                    {/* Day change badge */}
+                    {/* Unrealized PnL % badge */}
                     <span
                       className={`px-2 py-0.5 rounded-md font-mono text-[11px] font-bold shrink-0 ${
-                        isDayGain ? 'text-emerald-800 bg-emerald-100/80' : 'text-rose-800 bg-rose-100/80'
+                        isGain ? 'text-emerald-800 bg-emerald-100/80' : 'text-rose-800 bg-rose-100/80'
                       }`}
                     >
-                      {isDayGain ? '+' : ''}{h.dayChangePct.toFixed(1)}%
+                      {isGain ? '+' : ''}{h.unrealizedPnLPct.toFixed(1)}%
                     </span>
                   </div>
 
@@ -1178,7 +1177,7 @@ export const PortfolioLedgerView: React.FC<PortfolioLedgerViewProps> = ({
                       </div>
                     </div>
                     <div className="text-right">
-                      <span className="text-[10px] text-slate-400 font-sans uppercase">CMP &amp; Valuation</span>
+                      <span className="text-[10px] text-slate-400 font-sans uppercase">Last Close &amp; Valuation</span>
                       <div className="font-bold text-slate-950">
                         ₹{h.currentPrice.toFixed(2)}{' '}
                         <span className="font-normal text-slate-500 text-[11px]">
@@ -1325,7 +1324,7 @@ export const PortfolioLedgerView: React.FC<PortfolioLedgerViewProps> = ({
                 <th className="py-3 px-3 font-semibold">Entry Date</th>
                 <th className="py-3 px-3 font-semibold text-right">Shares / Qty</th>
                 <th className="py-3 px-3 font-semibold text-right">Avg Cost (₹)</th>
-                <th className="py-3 px-3 font-semibold text-right">CMP (₹)</th>
+                <th className="py-3 px-3 font-semibold text-right" title="Valued strictly at latest finalized EOD session close">Last Close (₹)</th>
                 <th
                   onClick={() => {
                     if (sortField === 'allocation') setSortDirection((d) => (d === 'asc' ? 'desc' : 'asc'));
@@ -1356,28 +1355,13 @@ export const PortfolioLedgerView: React.FC<PortfolioLedgerViewProps> = ({
                     <ArrowUpDown className="w-3 h-3" />
                   </div>
                 </th>
-                <th
-                  onClick={() => {
-                    if (sortField === 'dayChange') setSortDirection((d) => (d === 'asc' ? 'desc' : 'asc'));
-                    else {
-                      setSortField('dayChange');
-                      setSortDirection('desc');
-                    }
-                  }}
-                  className="py-3 px-3 font-semibold text-right cursor-pointer hover:text-slate-900"
-                >
-                  <div className="flex items-center justify-end gap-1.5">
-                    <span>Day's Change</span>
-                    <ArrowUpDown className="w-3 h-3" />
-                  </div>
-                </th>
                 <th className="py-3 px-4 font-semibold text-center">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {processedHoldings.length === 0 ? (
                 <tr>
-                  <td colSpan={10} className="py-14 text-center px-4">
+                  <td colSpan={9} className="py-14 text-center px-4">
                     <div className="max-w-md mx-auto space-y-3">
                       <div className="w-12 h-12 rounded-2xl bg-emerald-50 text-emerald-600 border border-emerald-200 flex items-center justify-center mx-auto shadow-xs">
                         <Briefcase className="w-6 h-6 text-emerald-600" />
@@ -1429,7 +1413,6 @@ export const PortfolioLedgerView: React.FC<PortfolioLedgerViewProps> = ({
                 processedHoldings.map((h) => {
                   const isGold = h.assetClass === 'GOLDBEES' || h.ticker === 'GOLDBEES';
                   const isGain = h.unrealizedPnL >= 0;
-                  const isDayGain = h.dayChangePct >= 0;
                   const isLotsExpanded = expandedLotIds.has(h.id);
                   const lotCount = h.lots && h.lots.length > 0 ? h.lots.length : 1;
 
@@ -1671,7 +1654,7 @@ export const PortfolioLedgerView: React.FC<PortfolioLedgerViewProps> = ({
                         )}
                       </td>
 
-                      {/* Current Market Price (CMP) */}
+                      {/* Last Close Valuation */}
                       <td className="py-3.5 px-3 text-right font-mono">
                         <div className="font-bold text-slate-950">₹{h.currentPrice.toFixed(2)}</div>
                         <div className="text-[10px] text-slate-400">
@@ -1706,18 +1689,6 @@ export const PortfolioLedgerView: React.FC<PortfolioLedgerViewProps> = ({
                             {h.unrealizedPnLPct.toFixed(1)}%
                           </span>
                         </div>
-                      </td>
-
-                      {/* Day's Change */}
-                      <td className="py-3.5 px-3 text-right font-mono">
-                        <span
-                          className={`px-1.5 py-0.5 rounded-sm font-semibold ${
-                            isDayGain ? 'text-emerald-700 bg-emerald-50' : 'text-rose-700 bg-rose-50'
-                          }`}
-                        >
-                          {isDayGain ? '+' : ''}
-                          {h.dayChangePct.toFixed(1)}%
-                        </span>
                       </td>
 
                       {/* Actions Menu */}

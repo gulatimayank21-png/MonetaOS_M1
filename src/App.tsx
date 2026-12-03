@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useCallback, useEffect } from 'react';
+import { Loader2, Database } from 'lucide-react';
 import { INITIAL_NIFTY500_STOCKS, getStocksForIndex } from './data/nifty500Data';
 import { StockRecord, FilterSettings, NSEIndexKey, DataFetchInfo, ComputedStockMetric, BacktestConfig, SavedStrategy } from './types';
 import { calculateUniverseMetrics } from './utils/quantEngine';
@@ -57,7 +58,7 @@ export default function App() {
       isPreSyncWindow: ist.isBeforeDailySync,
       source: 'Official National Stock Exchange of India (NSE Bhavcopy & Constituent Archives)',
       recordCount: 500,
-      isLiveQuote: true,
+      isLiveQuote: false,
       engineStatus: 'ready',
       summaryMessage: 'Multi-Timeframe Momentum Computed Across 500 Verified Constituents',
     };
@@ -99,6 +100,7 @@ export default function App() {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isFetchingNSE, setIsFetchingNSE] = useState(false);
   const [isSyncingLive, setIsSyncingLive] = useState(false);
+  const [appliedMetricsRef, setAppliedMetricsRef] = useState<ComputedStockMetric[] | null>(null);
   const [refreshNotification, setRefreshNotification] = useState<string | null>(null);
 
   // Global Navigation Views: View 1 (ledger), View 2 (cockpit), Discovery Universe (universe)
@@ -112,6 +114,7 @@ export default function App() {
     activeLedger: ledger,
     syncStatus: cloudSyncStatus,
     lastSyncTime: cloudLastSyncTime,
+    isLoading: isPortfolioLoading,
     switchPortfolio,
     updateLedger: handleUpdateLedger,
     clearCurrentLedger,
@@ -161,9 +164,9 @@ export default function App() {
           const computed = metricsMap.get(key);
           if (computed) {
             const lastClose = computed.lastClose || stock.lastClose;
-            // Preserve live intraday CMP if already fetched for display, otherwise anchor to EOD close
-            const cmp = stock.cmp && stock.cmp !== stock.lastClose ? stock.cmp : computed.cmp || lastClose;
-            const cmpChangePct = lastClose > 0 ? Number((((cmp - lastClose) / lastClose) * 100).toFixed(1)) : 0;
+            // Strictly anchor all three tabs to finalized EOD Last Close (no intraday CMP)
+            const cmp = lastClose;
+            const cmpChangePct = 0;
             return {
               ...stock,
               lastClose,
@@ -192,6 +195,7 @@ export default function App() {
         recordCount: dbSync.latestComputedMetrics?.length || 500,
         summaryMessage: `Computed on latest SQLite WASM database (${dbSync.latestComputedMetrics?.length} constituents, Session: ${formatTradeDateFriendly(maxTradeDate)})`,
       }));
+      setAppliedMetricsRef(dbSync.latestComputedMetrics);
     } else if (dbSync.dbStats?.maxDate && dbSync.dbStats.maxDate !== 'N/A') {
       const maxTradeDate = dbSync.dbStats.maxDate;
       const ist = getISTTimeInfo();
@@ -204,12 +208,12 @@ export default function App() {
     }
   }, [dbSync.latestComputedMetrics, dbSync.dbStats]);
 
-  // Initial Automated Load: Fetch sync status and compute latest universe quotes on startup
+  // Initial Automated Load: Fetch sync status metadata (all stock prices remain strictly anchored to EOD Last Close)
   useEffect(() => {
     let isMounted = true;
     const loadInitialData = async () => {
       try {
-        // 1. Fetch Sync Status metadata
+        // Fetch Sync Status metadata
         const res = await fetch('/api/universe/sync-status', {
           headers: { Accept: 'application/json' },
         });
@@ -227,46 +231,6 @@ export default function App() {
         }
       } catch (e) {
         console.warn('Sync status fetch error:', e);
-      }
-
-      // 2. Fetch live quotes batch for active universe
-      try {
-        const symbols = rawStocks.map((s) => s.symbol || `${s.ticker}.NS`);
-        const quotesResponse = await fetch('/api/live-quotes-batch', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-          body: JSON.stringify({ symbols }),
-        });
-
-        if (quotesResponse.ok && isMounted) {
-          const ct = quotesResponse.headers.get('content-type') || '';
-          if (ct.includes('application/json')) {
-            const json = await quotesResponse.json();
-            if (json.success && json.quotes) {
-              const quotesMap = json.quotes;
-              setAllStocks((prev) =>
-                prev.map((stock) => {
-                  const key = stock.ticker.toUpperCase();
-                  const live = quotesMap[key];
-                  if (live) {
-                    const eodClose = stock.lastClose || live.lastClose;
-                    const cmp = live.cmp || eodClose;
-                    const changePct = eodClose > 0 ? Number((((cmp - eodClose) / eodClose) * 100).toFixed(1)) : 0;
-                    // Strictly restrict live quotes to display CMP & intraday change — never mutate EOD signals/returns
-                    return {
-                      ...stock,
-                      cmp,
-                      cmpChangePct: changePct,
-                    };
-                  }
-                  return stock;
-                })
-              );
-            }
-          }
-        }
-      } catch (err) {
-        console.warn('Live quotes batch initial load error:', err);
       }
     };
 
@@ -561,17 +525,16 @@ export default function App() {
     }, 600);
   }, []);
 
-  // Trigger complete recompute on latest database: checks GitHub release, downloads if needed, syncs deltas, computes universe metrics & live quotes
+  // Trigger complete recompute on latest database: checks GitHub release, downloads if needed, syncs EOD deltas & computes universe metrics anchored to Last Close
   const handleRecomputeLatestDB = useCallback(async () => {
     setIsSyncingLive(true);
     try {
-      setRefreshNotification('Checking for latest database release and fetching live quotes...');
+      setRefreshNotification('Checking for latest database release & EOD market deltas...');
       const res = await dbSync.recomputeLatestDB(false);
-      await handleSyncLiveQuotes();
       if (res?.type === 'download_started') {
         setRefreshNotification(`Downloading latest DB release (${res.version}). SQLite engine will update automatically.`);
       } else {
-        setRefreshNotification('Database up-to-date! Recomputed momentum universe and synced live quotes.');
+        setRefreshNotification('Database up-to-date! Recomputed momentum universe on latest EOD Last Close.');
       }
       setTimeout(() => setRefreshNotification(null), 4500);
     } catch (err: any) {
@@ -580,7 +543,19 @@ export default function App() {
     } finally {
       setIsSyncingLive(false);
     }
-  }, [dbSync, handleSyncLiveQuotes]);
+  }, [dbSync]);
+
+  const hasPendingMetricsApply =
+    Boolean(dbSync.latestComputedMetrics?.length) &&
+    appliedMetricsRef !== dbSync.latestComputedMetrics;
+
+  const isEodSyncing =
+    dbSync.status === 'checking' ||
+    dbSync.status === 'downloading' ||
+    dbSync.isSyncingDeltas ||
+    (dbSync.status === 'ready' && hasPendingMetricsApply);
+
+  const isAppDataLoading = isEodSyncing || isPortfolioLoading;
 
   return (
     <div className="min-h-screen bg-slate-50/60 text-slate-900 flex flex-col antialiased selection:bg-emerald-100 selection:text-emerald-900 overflow-x-hidden w-full max-w-full">
@@ -615,6 +590,8 @@ export default function App() {
         onOpenDatabaseUpload={() => setIsDbUploadOpen(true)}
         onForceSyncExchange={handleRecomputeLatestDB}
         isSyncingLive={isSyncingLive}
+        isUniverseLoading={isEodSyncing}
+        isPortfolioLoading={isPortfolioLoading}
         winnerCount={overlappingWinners.length}
       />
 
@@ -631,91 +608,150 @@ export default function App() {
           </div>
         )}
 
-        {/* VIEW 1: Portfolio Ledger & Holdings Management */}
-        {activeView === 'ledger' && (
-          <PortfolioLedgerView
-            ledger={ledger}
-            onUpdateLedger={handleUpdateLedger}
-            universeStocks={allStocks}
-            universeFilters={filters}
-            onNavigateToCockpit={() => setActiveView('cockpit')}
-          />
-        )}
+        {/* Unified Cross-Tab Loading Overlay Container (Portfolio Ledger, Strategy Cockpit & Momentum Universe) */}
+        <div className="relative min-h-[540px]">
+          {isAppDataLoading && (
+            <div
+              id="app-data-loader-overlay"
+              role="status"
+              aria-live="polite"
+              className="absolute inset-0 z-20 flex items-start justify-center pt-16 sm:pt-24 px-4 bg-slate-50/75 backdrop-blur-md rounded-2xl transition-all duration-200"
+            >
+              <div className="bg-white/95 border border-slate-200/90 shadow-2xl rounded-2xl p-6 sm:p-8 max-w-md w-full text-center space-y-4">
+                <div className="mx-auto w-12 h-12 rounded-2xl bg-slate-900 text-emerald-400 flex items-center justify-center shadow-md relative">
+                  <Database className="w-5 h-5" />
+                  <Loader2 className="w-14 h-14 text-emerald-500/80 animate-spin absolute -inset-1" strokeWidth={1.75} />
+                </div>
+                <div className="space-y-1.5">
+                  <h3 className="text-sm sm:text-base font-bold text-slate-900 tracking-tight">
+                    {dbSync.status === 'downloading'
+                      ? 'Downloading Historical Database'
+                      : dbSync.isSyncingDeltas
+                      ? 'Syncing Latest EOD Market Data'
+                      : isPortfolioLoading && !isEodSyncing
+                      ? 'Loading Cloud Portfolio Ledger'
+                      : 'Synchronizing MonetaOS Data'}
+                  </h3>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    {isEodSyncing
+                      ? dbSync.progressMessage ||
+                        'Verifying finalized NSE EOD sessions, macro circuit breakers, and momentum rankings...'
+                      : 'Hydrating portfolio holdings, lots, and tradebook from cloud storage...'}
+                  </p>
+                </div>
+                {isEodSyncing && dbSync.progress > 0 && dbSync.progress < 100 && (
+                  <div className="space-y-1.5 pt-1">
+                    <div className="w-full bg-slate-100 rounded-full h-2 overflow-hidden border border-slate-200/70">
+                      <div
+                        className="bg-emerald-500 h-full transition-all duration-300 ease-out rounded-full"
+                        style={{ width: `${Math.max(dbSync.progress, 6)}%` }}
+                      />
+                    </div>
+                    <div className="text-[11px] font-mono text-slate-500">
+                      {dbSync.progress}% complete
+                    </div>
+                  </div>
+                )}
+                <p className="text-[11px] text-slate-400 pt-1">
+                  Waiting for finalized EOD data &amp; cloud portfolio state so holdings, rebalance orders, and rankings never shift mid-view.
+                </p>
+              </div>
+            </div>
+          )}
 
-        {/* VIEW 2: Strategy Cockpit & Wednesday Rebalance Reconciliation */}
-        {activeView === 'cockpit' && (
-          <StrategyCockpitView
-            ledger={ledger}
-            onUpdateLedger={handleUpdateLedger}
-            universeStocks={allStocks}
-            universeFilters={filters}
-            monthlySipAmount={activeMeta.monthlySipAmount ?? 25000}
-            onNavigateToLedger={() => setActiveView('ledger')}
-            eodTradeDate={dataFetchInfo.dbTradeDate}
-            isEodDataReady={dbSync.status === 'ready' && Boolean(dbSync.latestComputedMetrics?.length)}
-            eodMacroSnapshot={dbSync.eodMacroSnapshot}
-          />
-        )}
+          <div
+            className={`space-y-5 transition-all duration-200 ${
+              isAppDataLoading ? 'opacity-25 pointer-events-none select-none blur-[2px]' : ''
+            }`}
+            aria-hidden={isAppDataLoading}
+          >
+            {/* VIEW 1: Portfolio Ledger & Holdings Management */}
+            {activeView === 'ledger' && (
+              <PortfolioLedgerView
+                ledger={ledger}
+                onUpdateLedger={handleUpdateLedger}
+                universeStocks={allStocks}
+                universeFilters={filters}
+                onNavigateToCockpit={() => setActiveView('cockpit')}
+              />
+            )}
 
-        {/* VIEW 3 / Discovery: Momentum Universe Screener & Multi-Timeframe Ranking */}
-        {activeView === 'universe' && (
-          <>
-            {/* Target Universe Index Selector */}
-            <IndexSelectorBar
-              selectedIndex={selectedIndex}
-              onSelectIndex={(idx) => setSelectedIndex(idx)}
-              stockCount={rawStocks.length}
-              winnerCount={overlappingWinners.length}
-              eodTradeDate={dataFetchInfo.dbTradeDate}
-            />
+            {/* VIEW 2: Strategy Cockpit & Wednesday Rebalance Reconciliation */}
+            {activeView === 'cockpit' && (
+              <StrategyCockpitView
+                ledger={ledger}
+                onUpdateLedger={handleUpdateLedger}
+                universeStocks={allStocks}
+                universeFilters={filters}
+                monthlySipAmount={activeMeta.monthlySipAmount ?? 25000}
+                onNavigateToLedger={() => setActiveView('ledger')}
+                eodTradeDate={dataFetchInfo.dbTradeDate}
+                isEodDataReady={dbSync.status === 'ready' && Boolean(dbSync.latestComputedMetrics?.length)}
+                eodMacroSnapshot={dbSync.eodMacroSnapshot}
+              />
+            )}
 
-            {/* Macro Circuit Breakers Live Status Card - Visible at all times */}
-            <CircuitBreakersCard
-              variant="banner"
-              universeStocks={allStocks}
-              eodMacroSnapshot={dbSync.eodMacroSnapshot}
-              className="mb-3.5"
-            />
+            {/* VIEW 3 / Discovery: Momentum Universe Screener & Multi-Timeframe Ranking */}
+            {activeView === 'universe' && (
+              <>
+                {/* Target Universe Index Selector */}
+                <IndexSelectorBar
+                  selectedIndex={selectedIndex}
+                  onSelectIndex={(idx) => setSelectedIndex(idx)}
+                  stockCount={rawStocks.length}
+                  winnerCount={overlappingWinners.length}
+                  eodTradeDate={dataFetchInfo.dbTradeDate}
+                />
 
-            {/* 4 Quantitative KPI Cards */}
-            <MetricCards
-              totalUniverse={stats.totalUniverse}
-              winnerCount={stats.winnerCount}
-              within52WCount={stats.within52WHighCount ?? stats.within52WCount ?? 0}
-              dominantSectorInfo={sectorTailwinds.length > 0 ? sectorTailwinds[0] : null}
-              cutoffPct={filters.percentileThreshold}
-              avgWinner1YReturn={stats.avgWinner1YReturn}
-              maxDistance52WHigh={filters.maxDistance52WHighPct}
-            />
+                {/* Macro Circuit Breakers Live Status Card - Visible at all times */}
+                <CircuitBreakersCard
+                  variant="banner"
+                  universeStocks={allStocks}
+                  eodMacroSnapshot={dbSync.eodMacroSnapshot}
+                  className="mb-3.5"
+                />
 
-            {/* Multi-Timeframe Overlap Matrix (Intersection of 1M ∩ 3M ∩ 1Y) */}
-            <IntersectionVennView
-              processedStocks={processedStocks}
-              cutoffPercentile={filters.percentileThreshold}
-              showOnlyWinners={filters.showOnlyWinners}
-              onToggleShowOnlyWinners={(val) => handleUpdateFilters({ showOnlyWinners: val })}
-              maxDistance52WHigh={filters.maxDistance52WHighPct}
-              enforce52WHigh={filters.enforce52WHigh}
-            />
+                {/* 4 Quantitative KPI Cards */}
+                <MetricCards
+                  totalUniverse={stats.totalUniverse}
+                  winnerCount={stats.winnerCount}
+                  within52WCount={stats.within52WHighCount ?? stats.within52WCount ?? 0}
+                  dominantSectorInfo={sectorTailwinds.length > 0 ? sectorTailwinds[0] : null}
+                  cutoffPct={filters.percentileThreshold}
+                  avgWinner1YReturn={stats.avgWinner1YReturn}
+                  maxDistance52WHigh={filters.maxDistance52WHighPct}
+                />
 
-            {/* Quant Strategy Controls & Filters */}
-            <QuantFilters
-              filters={filters}
-              onChangeFilters={handleUpdateFilters}
-              sectorTailwinds={sectorTailwinds}
-              availableSectors={availableSectors}
-            />
+                {/* Multi-Timeframe Overlap Matrix (Intersection of 1M ∩ 3M ∩ 1Y) */}
+                <IntersectionVennView
+                  processedStocks={processedStocks}
+                  cutoffPercentile={filters.percentileThreshold}
+                  showOnlyWinners={filters.showOnlyWinners}
+                  onToggleShowOnlyWinners={(val) => handleUpdateFilters({ showOnlyWinners: val })}
+                  maxDistance52WHigh={filters.maxDistance52WHighPct}
+                  enforce52WHigh={filters.enforce52WHigh}
+                />
 
-            {/* Quantitative Momentum Ranking Table */}
-            <StockTable
-              stocks={filteredAndSortedStocks}
-              sectorTailwinds={sectorTailwinds}
-              cutoffRank={cutoffRank}
-              onSelectStock={(stock) => setSelectedStock(stock)}
-              maxDistance52WHigh={filters.maxDistance52WHighPct}
-            />
-          </>
-        )}
+                {/* Quant Strategy Controls & Filters */}
+                <QuantFilters
+                  filters={filters}
+                  onChangeFilters={handleUpdateFilters}
+                  sectorTailwinds={sectorTailwinds}
+                  availableSectors={availableSectors}
+                />
+
+                {/* Quantitative Momentum Ranking Table */}
+                <StockTable
+                  stocks={filteredAndSortedStocks}
+                  sectorTailwinds={sectorTailwinds}
+                  cutoffRank={cutoffRank}
+                  onSelectStock={(stock) => setSelectedStock(stock)}
+                  maxDistance52WHigh={filters.maxDistance52WHighPct}
+                />
+              </>
+            )}
+          </div>
+        </div>
       </main>
 
       {/* Footer */}

@@ -127,7 +127,7 @@ export const RebalanceStagingGrid: React.FC<RebalanceStagingGridProps> = ({
     onUpdateStagingOrders(updated);
   };
 
-  // Sync latest live CMP for an order from universe
+  // Reset order execution price to latest EOD Last Close from universe
   const handleSyncLatestCmp = (orderId: string) => {
     const targetOrder = stagingOrders.find((o) => o.id === orderId);
     if (!targetOrder) return;
@@ -135,7 +135,7 @@ export const RebalanceStagingGrid: React.FC<RebalanceStagingGridProps> = ({
     const stock = universeStocks.find(
       (s) => s.ticker.toUpperCase() === targetOrder.ticker.toUpperCase()
     );
-    const newPrice = stock ? stock.cmp || stock.lastClose : targetOrder.estimatedPrice;
+    const newPrice = stock ? stock.lastClose || stock.cmp : targetOrder.estimatedPrice;
 
     const updated = stagingOrders.map((o) =>
       o.id === orderId
@@ -170,7 +170,7 @@ export const RebalanceStagingGrid: React.FC<RebalanceStagingGridProps> = ({
     const stock = universeStocks.find(
       (s) => s.ticker.toUpperCase() === targetOrder.ticker.toUpperCase()
     );
-    const newPrice = stock ? stock.cmp || stock.lastClose : targetOrder.executionPrice;
+    const newPrice = stock ? stock.lastClose || stock.cmp : targetOrder.executionPrice;
 
     const updated = stagingOrders.map((o) => {
       if (o.id === orderId) {
@@ -196,7 +196,7 @@ export const RebalanceStagingGrid: React.FC<RebalanceStagingGridProps> = ({
         const stock = universeStocks.find(
           (s) => s.ticker.toUpperCase() === o.ticker.toUpperCase()
         );
-        const newPrice = stock ? stock.cmp || stock.lastClose : o.executionPrice;
+        const newPrice = stock ? stock.lastClose || stock.cmp : o.executionPrice;
         return {
           ...o,
           failureReason: 'None' as ExecutionFailureReason,
@@ -668,7 +668,7 @@ export const RebalanceStagingGrid: React.FC<RebalanceStagingGridProps> = ({
                     {/* Price Input & Sync Button */}
                     <div className="mt-2.5 pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5 text-xs">
-                        <span className="text-slate-500 text-[11px]">Execution CMP:</span>
+                        <span className="text-slate-500 text-[11px]">Execution Price:</span>
                         <div className="flex items-center bg-slate-50 rounded-lg border border-slate-200 px-1.5 py-0.5">
                           <span className="text-slate-400 text-xs font-mono">₹</span>
                           <input
@@ -685,7 +685,7 @@ export const RebalanceStagingGrid: React.FC<RebalanceStagingGridProps> = ({
                         <button
                           onClick={() => handleSyncLatestCmp(order.id)}
                           className="p-1 text-slate-400 hover:text-slate-800 rounded transition-colors cursor-pointer"
-                          title="Sync latest live CMP"
+                          title="Reset to EOD Last Close"
                         >
                           <RefreshCw className="w-3 h-3" />
                         </button>
@@ -885,7 +885,7 @@ export const RebalanceStagingGrid: React.FC<RebalanceStagingGridProps> = ({
                             <button
                               onClick={() => handleSyncLatestCmp(order.id)}
                               className="p-1 text-slate-400 hover:text-slate-800 hover:bg-slate-100 rounded transition-colors cursor-pointer"
-                              title="Sync latest live CMP from universe"
+                              title="Reset to EOD Last Close"
                             >
                               <RefreshCw className="w-3 h-3" />
                             </button>

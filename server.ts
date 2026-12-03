@@ -45,9 +45,16 @@ app.post(
   }
 );
 
+let releaseInfoCache: { timestamp: number; data: any } | null = null;
+const RELEASE_CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes
+
 // API: Discover latest release tag & database asset from GitHub Releases
 app.get('/api/database/latest-release-info', async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
+  if (releaseInfoCache && Date.now() - releaseInfoCache.timestamp < RELEASE_CACHE_TTL_MS) {
+    return res.json(releaseInfoCache.data);
+  }
+
   const fallbackInfo = {
     success: true,
     version: 'v2.1.0',
@@ -64,6 +71,7 @@ app.get('/api/database/latest-release-info', async (req, res) => {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) MonetaOS/2.1',
         Accept: 'application/vnd.github.v3+json, application/json',
       },
+      signal: AbortSignal.timeout(4000),
     });
 
     if (ghRes.ok) {
@@ -78,7 +86,7 @@ app.get('/api/database/latest-release-info', async (req, res) => {
         assets[0];
 
       if (targetAsset && targetAsset.browser_download_url) {
-        return res.json({
+        const payload = {
           success: true,
           version: tagName,
           downloadUrl: targetAsset.browser_download_url,
@@ -86,7 +94,9 @@ app.get('/api/database/latest-release-info', async (req, res) => {
           sizeBytes: targetAsset.size || 55000000,
           publishedAt: data.published_at || data.created_at || new Date().toISOString(),
           source: 'github_releases_api',
-        });
+        };
+        releaseInfoCache = { timestamp: Date.now(), data: payload };
+        return res.json(payload);
       }
     }
 
@@ -257,6 +267,33 @@ app.get('/api/database/proxy-release-db', async (req, res) => {
   }
 });
 
+// API: Lightweight HEAD freshness check for EOD Delta JSON from GitHub Pages
+app.head('/api/database/proxy-delta', async (req, res) => {
+  const targetUrl =
+    (req.query.url as string) ||
+    'https://gulatimayank21-png.github.io/MonetaOS_M1/latest_deltas.json';
+  try {
+    const remoteRes = await fetch(targetUrl, {
+      method: 'HEAD',
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) MonetaOS/1.0',
+      },
+      signal: AbortSignal.timeout(4000),
+    });
+
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Expose-Headers', 'ETag, Last-Modified');
+    const etag = remoteRes.headers.get('etag');
+    const lastModified = remoteRes.headers.get('last-modified');
+    if (etag) res.setHeader('ETag', etag);
+    if (lastModified) res.setHeader('Last-Modified', lastModified);
+    return res.status(remoteRes.status).end();
+  } catch (err: any) {
+    console.warn('[Proxy Delta HEAD Error]:', err.message);
+    return res.status(502).end();
+  }
+});
+
 // API: Proxy EOD Delta JSON from GitHub Pages (bypasses browser CORS / sandbox constraints)
 app.get('/api/database/proxy-delta', async (req, res) => {
   const targetUrl =
@@ -278,6 +315,11 @@ app.get('/api/database/proxy-delta', async (req, res) => {
 
     const data = await remoteRes.json();
     res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Expose-Headers', 'ETag, Last-Modified');
+    const etag = remoteRes.headers.get('etag');
+    const lastModified = remoteRes.headers.get('last-modified');
+    if (etag) res.setHeader('ETag', etag);
+    if (lastModified) res.setHeader('Last-Modified', lastModified);
     res.setHeader('Content-Type', 'application/json');
     res.json(data);
   } catch (err: any) {

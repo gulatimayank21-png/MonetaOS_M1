@@ -44,8 +44,9 @@ export interface UseHistoricalDataSyncReturn {
   eodMacroSnapshot: EodMacroSnapshot | null;
   latestReleaseVersion: string;
   isCheckingRelease: boolean;
+  isSyncingDeltas: boolean;
   startWarmup: (forceDownload?: boolean, customVersion?: string, customDownloadUrl?: string) => void;
-  syncDeltas: () => Promise<DeltaSyncResult>;
+  syncDeltas: (force?: boolean) => Promise<DeltaSyncResult>;
   computeLatestUniverse: () => Promise<{ metrics: ComputedStockMetric[]; maxDate: string; totalComputed: number }>;
   recomputeLatestDB: (forceRedownload?: boolean) => Promise<any>;
   runQuery: <T = any>(sql: string, params?: any[]) => Promise<T[]>;
@@ -65,6 +66,7 @@ export function useHistoricalDataSync(): UseHistoricalDataSyncReturn {
   const [eodMacroSnapshot, setEodMacroSnapshot] = useState<EodMacroSnapshot | null>(null);
   const [latestReleaseVersion, setLatestReleaseVersion] = useState<string>(APP_DB_VERSION);
   const [isCheckingRelease, setIsCheckingRelease] = useState<boolean>(false);
+  const [isSyncingDeltas, setIsSyncingDeltas] = useState<boolean>(false);
 
   const workerRef = useRef<Worker | null>(null);
   const pendingRequestsRef = useRef<
@@ -97,15 +99,25 @@ export function useHistoricalDataSync(): UseHistoricalDataSyncReturn {
     []
   );
 
-  // Helper to discover latest release metadata from server or GitHub
+  // Helper to discover latest release metadata from server or GitHub (timeout-guarded)
   const fetchLatestReleaseMetadata = useCallback(async (): Promise<{
     version: string;
     downloadUrl: string;
     assetName?: string;
   }> => {
+    const fetchWithTimeout = async (url: string, headers: Record<string, string>, timeoutMs = 4000) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        return await fetch(url, { headers, signal: controller.signal });
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
     try {
-      const res = await fetch('/api/database/latest-release-info', {
-        headers: { Accept: 'application/json' },
+      const res = await fetchWithTimeout('/api/database/latest-release-info', {
+        Accept: 'application/json',
       });
       if (res.ok) {
         const json = await res.json();
@@ -122,9 +134,9 @@ export function useHistoricalDataSync(): UseHistoricalDataSyncReturn {
     }
 
     try {
-      const ghRes = await fetch(
+      const ghRes = await fetchWithTimeout(
         'https://api.github.com/repos/gulatimayank21-png/MonetaOS/releases/latest',
-        { headers: { Accept: 'application/vnd.github.v3+json, application/json' } }
+        { Accept: 'application/vnd.github.v3+json, application/json' }
       );
       if (ghRes.ok) {
         const data = await ghRes.json();
@@ -474,24 +486,38 @@ export function useHistoricalDataSync(): UseHistoricalDataSyncReturn {
   }, [getNextId]);
 
   // Manual EOD Delta synchronization trigger
-  const syncDeltas = useCallback(async (): Promise<DeltaSyncResult> => {
-    const id = getNextId();
-    return sendWorkerMessage({
-      id,
-      type: 'SYNC_DELTAS',
-      version: latestReleaseVersion || APP_DB_VERSION,
-      apiOrigin: typeof window !== 'undefined' ? window.location.origin : undefined,
-    });
-  }, [getNextId, sendWorkerMessage, latestReleaseVersion]);
+  const syncDeltas = useCallback(
+    async (force = false): Promise<DeltaSyncResult> => {
+      setIsSyncingDeltas(true);
+      try {
+        const id = getNextId();
+        return await sendWorkerMessage({
+          id,
+          type: 'SYNC_DELTAS',
+          version: latestReleaseVersion || APP_DB_VERSION,
+          apiOrigin: typeof window !== 'undefined' ? window.location.origin : undefined,
+          force,
+        });
+      } finally {
+        setIsSyncingDeltas(false);
+      }
+    },
+    [getNextId, sendWorkerMessage, latestReleaseVersion]
+  );
 
   // Explicitly trigger a universe computation from the SQLite database
   const computeLatestUniverse = useCallback(
     async (): Promise<{ metrics: ComputedStockMetric[]; maxDate: string; totalComputed: number }> => {
-      const id = getNextId();
-      return sendWorkerMessage({
-        id,
-        type: 'COMPUTE_LATEST_METRICS',
-      });
+      setIsSyncingDeltas(true);
+      try {
+        const id = getNextId();
+        return await sendWorkerMessage({
+          id,
+          type: 'COMPUTE_LATEST_METRICS',
+        });
+      } finally {
+        setIsSyncingDeltas(false);
+      }
     },
     [getNextId, sendWorkerMessage]
   );
@@ -499,6 +525,7 @@ export function useHistoricalDataSync(): UseHistoricalDataSyncReturn {
   // Complete end-to-end recompute pipeline: Checks release, pulls DB if outdated, applies deltas, recalculates universe
   const recomputeLatestDB = useCallback(
     async (forceRedownload = false) => {
+      setIsSyncingDeltas(true);
       try {
         setError(null);
         setProgressMessage('Checking for latest GitHub releases & EOD deltas...');
@@ -520,7 +547,7 @@ export function useHistoricalDataSync(): UseHistoricalDataSyncReturn {
           startWarmup(true, rel.version, rel.downloadUrl);
           return { type: 'download_started', version: rel.version };
         } else {
-          const deltaResult = await syncDeltas();
+          const deltaResult = await syncDeltas(true);
           const metricsResult = await computeLatestUniverse();
           return { type: 'recomputed', version: rel.version, deltaResult, metricsResult };
         }
@@ -528,6 +555,8 @@ export function useHistoricalDataSync(): UseHistoricalDataSyncReturn {
         console.error('Recompute latest DB failed:', err);
         setError(err.message || 'Failed to recompute on latest database');
         throw err;
+      } finally {
+        setIsSyncingDeltas(false);
       }
     },
     [
@@ -579,6 +608,7 @@ export function useHistoricalDataSync(): UseHistoricalDataSyncReturn {
     eodMacroSnapshot,
     latestReleaseVersion,
     isCheckingRelease,
+    isSyncingDeltas,
     startWarmup,
     syncDeltas,
     computeLatestUniverse,

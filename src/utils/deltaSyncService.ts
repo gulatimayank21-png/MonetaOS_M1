@@ -7,6 +7,8 @@
  */
 
 import type { Database } from 'sql.js';
+import { getExpectedLatestTradingDateIST } from './syncScheduleUtils';
+import { getDeltaSyncMeta, saveDeltaSyncMeta } from './indexedDbStorage';
 
 export const DELTA_SYNC_ENDPOINT =
   'https://gulatimayank21-png.github.io/MonetaOS_M1/latest_deltas.json';
@@ -35,6 +37,8 @@ export interface DeltaPayload {
   updated_at?: string;
   target_date?: string;
   covered_dates?: string[];
+  end_date?: string;
+  active_trading_days?: string[];
   record_count?: number;
   macro_count?: number;
   data: DeltaPayloadItem[];
@@ -59,10 +63,38 @@ export interface DeltaSyncResult {
   timestamp: number;
   coveredDates?: string[];
   status: 'synced' | 'up_to_date' | 'failed' | 'skipped';
+  skippedNetworkCheck?: boolean;
+  expectedLatestDate?: string;
   error?: string;
   hasMissingStocks?: boolean;
   missingAudits?: MissingStocksAudit[];
   missingWarningMessage?: string;
+}
+
+function resolveProxyBaseUrl(apiOrigin?: string): string {
+  if (apiOrigin) return apiOrigin;
+  if (
+    typeof self !== 'undefined' &&
+    self.location &&
+    self.location.origin &&
+    self.location.origin !== 'null' &&
+    !self.location.origin.startsWith('blob:')
+  ) {
+    return self.location.origin;
+  }
+  return '';
+}
+
+function getPayloadCoveredDates(payload: DeltaPayload): string[] {
+  if (Array.isArray(payload.covered_dates) && payload.covered_dates.length > 0) {
+    return payload.covered_dates;
+  }
+  if (Array.isArray(payload.active_trading_days) && payload.active_trading_days.length > 0) {
+    return payload.active_trading_days;
+  }
+  if (payload.target_date) return [payload.target_date];
+  if (payload.end_date) return [payload.end_date];
+  return [];
 }
 
 /**
@@ -76,11 +108,14 @@ export async function syncLatestDeltas(
   options?: {
     endpointUrl?: string;
     apiOrigin?: string;
+    force?: boolean;
+    now?: Date;
     onProgress?: (message: string) => void;
   }
 ): Promise<DeltaSyncResult> {
   const onProgress = options?.onProgress || (() => {});
   const endpoint = options?.endpointUrl || DELTA_SYNC_ENDPOINT;
+  const force = Boolean(options?.force);
 
   try {
     // 1. Discover target table and date column
@@ -149,13 +184,99 @@ export async function syncLatestDeltas(
       }
     } catch (_) {}
 
+    // Gate 1: Fast IST Date & Schedule Pre-Check (Zero Network)
+    // Compares local DB latest finalized session against the expected latest NSE session in IST (18:30 IST cutoff, weekends rolled back to Friday).
+    const expectedLatestDate = getExpectedLatestTradingDateIST(options?.now);
+    const hasMacroBaseline = maxLocalMacroDate !== '2015-01-01';
+    const effectiveLocalMaxDate =
+      hasMacroBaseline && maxLocalMacroDate < maxLocalDate ? maxLocalMacroDate : maxLocalDate;
+
+    if (!force && effectiveLocalMaxDate >= expectedLatestDate) {
+      const msg = `Database is already up to date through ${maxLocalDate} (latest expected NSE session: ${expectedLatestDate}). Skipped remote delta fetch.`;
+      onProgress(msg);
+      return {
+        syncedCount: 0,
+        macroSyncedCount: 0,
+        maxDate: maxLocalDate,
+        maxMacroDate: maxLocalMacroDate,
+        previousMaxDate: maxLocalDate,
+        message: msg,
+        timestamp: Date.now(),
+        status: 'up_to_date',
+        skippedNetworkCheck: true,
+        expectedLatestDate,
+      };
+    }
+
     onProgress(`Checking for new market & macro candles beyond ${maxLocalDate}...`);
 
-    // Step 2: Fetch Remote Payload (with cache-busting timestamp)
+    // Step 2: Lightweight HEAD Freshness Check (avoids downloading multi-MB JSON if feed is unchanged, e.g. on NSE holidays)
     const timestamp = Date.now();
-    const urlWithTimestamp = `${endpoint}?t=${timestamp}`;
+    const sep = endpoint.includes('?') ? '&' : '?';
+    const urlWithTimestamp = `${endpoint}${sep}t=${timestamp}`;
+    const proxyBaseUrl = resolveProxyBaseUrl(options?.apiOrigin);
+    const proxyUrl = `${proxyBaseUrl}/api/database/proxy-delta?url=${encodeURIComponent(
+      urlWithTimestamp
+    )}`;
 
+    if (!force) {
+      const cachedMeta = await getDeltaSyncMeta();
+      if (
+        cachedMeta &&
+        cachedMeta.lastExpectedDate === expectedLatestDate &&
+        cachedMeta.lastLocalMaxDate === effectiveLocalMaxDate &&
+        (cachedMeta.etag || cachedMeta.lastModified)
+      ) {
+        let headRes: Response | null = null;
+        try {
+          const directHead = await fetch(urlWithTimestamp, { method: 'HEAD' });
+          if (directHead.ok) headRes = directHead;
+        } catch (_) {}
+
+        if (!headRes) {
+          try {
+            const proxyHead = await fetch(proxyUrl, { method: 'HEAD' });
+            if (proxyHead.ok) headRes = proxyHead;
+          } catch (_) {}
+        }
+
+        if (headRes && headRes.ok) {
+          const remoteEtag = headRes.headers?.get('etag') || undefined;
+          const remoteLastModified = headRes.headers?.get('last-modified') || undefined;
+          const etagMatched = Boolean(
+            cachedMeta.etag && remoteEtag && cachedMeta.etag === remoteEtag
+          );
+          const lastModMatched = Boolean(
+            (!cachedMeta.etag || !remoteEtag) &&
+              cachedMeta.lastModified &&
+              remoteLastModified &&
+              cachedMeta.lastModified === remoteLastModified
+          );
+
+          if (etagMatched || lastModMatched) {
+            const msg = `Remote delta feed unchanged since last check (${expectedLatestDate}). Database retained through ${maxLocalDate}.`;
+            onProgress(msg);
+            return {
+              syncedCount: 0,
+              macroSyncedCount: 0,
+              maxDate: maxLocalDate,
+              maxMacroDate: maxLocalMacroDate,
+              previousMaxDate: maxLocalDate,
+              message: msg,
+              timestamp: Date.now(),
+              status: 'up_to_date',
+              skippedNetworkCheck: true,
+              expectedLatestDate,
+            };
+          }
+        }
+      }
+    }
+
+    // Step 2B: Fetch Full Remote Payload (with cache-busting timestamp)
     let payload: DeltaPayload | null = null;
+    let responseEtag: string | undefined;
+    let responseLastModified: string | undefined;
 
     // Tier 1: Direct Fetch
     try {
@@ -163,6 +284,8 @@ export async function syncLatestDeltas(
         headers: { Accept: 'application/json' },
       });
       if (res.ok) {
+        responseEtag = res.headers?.get('etag') || undefined;
+        responseLastModified = res.headers?.get('last-modified') || undefined;
         payload = await res.json();
       }
     } catch (directErr: any) {
@@ -172,23 +295,12 @@ export async function syncLatestDeltas(
     // Tier 2: Server Proxy Fallback (if direct fetch had CORS / network issues)
     if (!payload) {
       try {
-        const baseUrl =
-          options?.apiOrigin ||
-          (typeof self !== 'undefined' &&
-          self.location &&
-          self.location.origin &&
-          self.location.origin !== 'null' &&
-          !self.location.origin.startsWith('blob:')
-            ? self.location.origin
-            : '');
-
-        const proxyUrl = `${baseUrl}/api/database/proxy-delta?url=${encodeURIComponent(
-          urlWithTimestamp
-        )}`;
         const proxyRes = await fetch(proxyUrl, {
           headers: { Accept: 'application/json' },
         });
         if (proxyRes.ok) {
+          responseEtag = proxyRes.headers?.get('etag') || undefined;
+          responseLastModified = proxyRes.headers?.get('last-modified') || undefined;
           payload = await proxyRes.json();
         }
       } catch (proxyErr: any) {
@@ -330,7 +442,21 @@ export async function syncLatestDeltas(
       return tradeDate > maxLocalMacroDate || tradeDate > maxLocalDate;
     });
 
+    const coveredDates = getPayloadCoveredDates(payload);
+    const remoteEndDate =
+      payload.end_date ||
+      payload.target_date ||
+      (coveredDates.length > 0 ? coveredDates[coveredDates.length - 1] : undefined);
+
     if (matchingRecords.length === 0 && matchingMacroRecords.length === 0) {
+      await saveDeltaSyncMeta({
+        lastExpectedDate: expectedLatestDate,
+        lastLocalMaxDate: effectiveLocalMaxDate,
+        lastRemoteEndDate: remoteEndDate,
+        etag: responseEtag,
+        lastModified: responseLastModified,
+        checkedAt: Date.now(),
+      });
       const msg = `Database is up to date through ${maxLocalDate}. No new market or macro deltas found.`;
       console.log(`[EOD Delta Sync] ${msg}`);
       return {
@@ -341,7 +467,8 @@ export async function syncLatestDeltas(
         previousMaxDate: maxLocalDate,
         message: msg,
         timestamp: Date.now(),
-        coveredDates: payload.covered_dates || (payload.target_date ? [payload.target_date] : []),
+        coveredDates,
+        expectedLatestDate,
         status: 'up_to_date',
       };
     }
@@ -471,6 +598,19 @@ export async function syncLatestDeltas(
       ? `Synced ${matchingRecords.length} candles${macroNote} through ${newMaxDate} (${missingAudits.length} dates had missing constituents)`
       : `✅ Database synced: ${matchingRecords.length} stock candles${macroNote} added through ${newMaxDate}.`;
 
+    const newHasMacroBaseline = newMaxMacroDate !== '2015-01-01';
+    const newEffectiveLocalMaxDate =
+      newHasMacroBaseline && newMaxMacroDate < newMaxDate ? newMaxMacroDate : newMaxDate;
+
+    await saveDeltaSyncMeta({
+      lastExpectedDate: expectedLatestDate,
+      lastLocalMaxDate: newEffectiveLocalMaxDate,
+      lastRemoteEndDate: remoteEndDate,
+      etag: responseEtag,
+      lastModified: responseLastModified,
+      checkedAt: Date.now(),
+    });
+
     console.log(`[EOD Delta Sync] ${successMessage}`);
 
     return {
@@ -481,7 +621,8 @@ export async function syncLatestDeltas(
       previousMaxDate: maxLocalDate,
       message: successMessage,
       timestamp: Date.now(),
-      coveredDates: payload.covered_dates || (payload.target_date ? [payload.target_date] : []),
+      coveredDates,
+      expectedLatestDate,
       status: 'synced',
       hasMissingStocks,
       missingAudits,
