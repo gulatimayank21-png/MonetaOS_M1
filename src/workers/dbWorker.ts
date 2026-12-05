@@ -20,7 +20,14 @@ import {
   buildMarketMatrix,
   InMemMarketMatrix,
 } from '../utils/realDataBacktestEngine';
-import { BacktestConfig, BacktestSummary, ComputedStockMetric, EodMacroSnapshot } from '../types';
+import {
+  BacktestConfig,
+  BacktestSummary,
+  ComputedStockMetric,
+  CorporateActionAlertItem,
+  EodMacroSnapshot,
+  Nifty500ConstituentMeta,
+} from '../types';
 import {
   APP_DB_VERSION,
   DB_DOWNLOAD_URL,
@@ -28,6 +35,11 @@ import {
   DB_FILENAME,
 } from '../constants/database';
 import { syncLatestDeltas, DeltaSyncResult } from '../utils/deltaSyncService';
+import {
+  BreadthUniverseSource,
+  readCorporateAlertsFromDb,
+  resolveActiveNifty500UniverseFromDb,
+} from '../utils/breadthUniverse';
 
 export const DEFAULT_DB_URL = DB_DOWNLOAD_URL;
 export const DB_VERSION_TAG = APP_DB_VERSION;
@@ -144,6 +156,8 @@ export interface SyncDeltasResultResponse {
   status: DbStatusData;
   computedMetrics?: ComputedStockMetric[];
   eodMacroSnapshot?: EodMacroSnapshot;
+  corporateAlerts?: CorporateActionAlertItem[];
+  nifty500Constituents?: Nifty500ConstituentMeta[];
 }
 
 export interface QueryResultResponse {
@@ -171,6 +185,8 @@ export interface WarmupCompleteResponse {
   deltaSync?: DeltaSyncResult;
   computedMetrics?: ComputedStockMetric[];
   eodMacroSnapshot?: EodMacroSnapshot;
+  corporateAlerts?: CorporateActionAlertItem[];
+  nifty500Constituents?: Nifty500ConstituentMeta[];
 }
 
 export interface LatestMetricsResultResponse {
@@ -180,6 +196,8 @@ export interface LatestMetricsResultResponse {
   maxDate: string;
   totalComputed: number;
   eodMacroSnapshot?: EodMacroSnapshot;
+  corporateAlerts?: CorporateActionAlertItem[];
+  nifty500Constituents?: Nifty500ConstituentMeta[];
 }
 
 export interface BacktestCompleteResponse {
@@ -409,6 +427,7 @@ function computeEodMacroSnapshotFromDb(
     aboveCount: number;
     totalCount: number;
     maxDate: string;
+    universeSource?: BreadthUniverseSource;
   }
 ): EodMacroSnapshot | undefined {
   try {
@@ -491,6 +510,7 @@ function computeEodMacroSnapshotFromDb(
             pctAbove200Dma: breadthStats.pctAbove200Dma,
             aboveCount: breadthStats.aboveCount,
             totalCount: breadthStats.totalCount,
+            universeSource: breadthStats.universeSource,
           }
         : {
             pctAbove50Ema: 50,
@@ -517,6 +537,8 @@ function computeLatestMetricsFromDb(db: Database): {
   maxDate: string;
   totalComputed: number;
   eodMacroSnapshot?: EodMacroSnapshot;
+  corporateAlerts: CorporateActionAlertItem[];
+  nifty500Constituents: Nifty500ConstituentMeta[];
 } {
   const masterTablesRes = db.exec("SELECT name FROM sqlite_master WHERE type='table';");
   const tableNames = masterTablesRes[0]?.values ? masterTablesRes[0].values.map((v) => String(v[0]).toLowerCase()) : [];
@@ -560,6 +582,7 @@ function computeLatestMetricsFromDb(db: Database): {
   const metrics: ComputedStockMetric[] = [];
   const ema50Multiplier = 2 / (50 + 1);
   const symbolLatestBreadth: Array<{
+    cleanSymbol: string;
     lastDate: string;
     close: number;
     ema50: number;
@@ -594,6 +617,7 @@ function computeLatestMetricsFromDb(db: Database): {
     const dma50 = sum50 / Math.min(50, len);
     const dma200 = sum200 / Math.min(200, len);
     symbolLatestBreadth.push({
+      cleanSymbol: sym.replace(/\.NS$/i, ''),
       lastDate: last.date,
       close: last.close,
       ema50: runningEma50,
@@ -645,14 +669,24 @@ function computeLatestMetricsFromDb(db: Database): {
     });
   }
 
-  // Compute finalized EOD Market Breadth (% > 50 EMA / 50 DMA / 200 DMA) strictly on globalMaxDate
+  // Resolve active 500-constituent Nifty 500 universe so breadth never includes rotated-out historical stocks
+  const universeResolution = resolveActiveNifty500UniverseFromDb(db, globalMaxDate);
+  const activeNifty500Set = universeResolution.activeSet;
+  const corporateAlerts = readCorporateAlertsFromDb(db, activeNifty500Set);
+
+  // Compute finalized EOD Market Breadth (% > 50 EMA / 50 DMA / 200 DMA) strictly on active Nifty 500 on globalMaxDate
   let above50EmaCount = 0;
   let above50DmaCount = 0;
   let above200DmaCount = 0;
   let totalCount = 0;
   for (let i = 0; i < symbolLatestBreadth.length; i++) {
     const item = symbolLatestBreadth[i];
-    if (item.len > 50 && item.lastDate === globalMaxDate && item.close > 0) {
+    if (
+      activeNifty500Set.has(item.cleanSymbol) &&
+      item.len > 50 &&
+      item.lastDate === globalMaxDate &&
+      item.close > 0
+    ) {
       totalCount++;
       if (item.close >= item.ema50) above50EmaCount++;
       if (item.close >= item.dma50) above50DmaCount++;
@@ -673,9 +707,17 @@ function computeLatestMetricsFromDb(db: Database): {
     aboveCount: above50EmaCount,
     totalCount,
     maxDate: globalMaxDate,
+    universeSource: universeResolution.source,
   });
 
-  return { metrics, maxDate: globalMaxDate, totalComputed: metrics.length, eodMacroSnapshot };
+  return {
+    metrics,
+    maxDate: globalMaxDate,
+    totalComputed: metrics.length,
+    eodMacroSnapshot,
+    corporateAlerts,
+    nifty500Constituents: universeResolution.constituents,
+  };
 }
 
 /**
@@ -1070,8 +1112,15 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
             },
           });
 
-          // Step 5: If new records were inserted, persist updated SQLite binary to browser storage (IndexedDB)
-          if (deltaSyncResult && deltaSyncResult.syncedCount > 0) {
+          // Step 5: If new records, adjusted refreshes, constituents, or alerts were written, persist updated SQLite binary to browser storage (IndexedDB)
+          const hasDbMutations =
+            deltaSyncResult &&
+            (deltaSyncResult.syncedCount > 0 ||
+              (deltaSyncResult.refreshedSymbolsCount ?? 0) > 0 ||
+              deltaSyncResult.constituentsUpdated ||
+              (deltaSyncResult.corporateAlertsCount ?? 0) > 0);
+
+          if (hasDbMutations && deltaSyncResult) {
             self.postMessage({
               id,
               type: 'PROGRESS',
@@ -1112,6 +1161,8 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
               maxDate: string;
               totalComputed: number;
               eodMacroSnapshot?: EodMacroSnapshot;
+              corporateAlerts: CorporateActionAlertItem[];
+              nifty500Constituents: Nifty500ConstituentMeta[];
             }
           | undefined;
         try {
@@ -1148,6 +1199,8 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           deltaSync: deltaSyncResult,
           computedMetrics: computedMetricsResult?.metrics,
           eodMacroSnapshot: computedMetricsResult?.eodMacroSnapshot,
+          corporateAlerts: computedMetricsResult?.corporateAlerts,
+          nifty500Constituents: computedMetricsResult?.nifty500Constituents,
         } as WarmupCompleteResponse);
 
         break;
@@ -1184,7 +1237,13 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           },
         });
 
-        if (deltaResult.syncedCount > 0) {
+        const hasDeltaMutations =
+          deltaResult.syncedCount > 0 ||
+          (deltaResult.refreshedSymbolsCount ?? 0) > 0 ||
+          deltaResult.constituentsUpdated ||
+          (deltaResult.corporateAlertsCount ?? 0) > 0;
+
+        if (hasDeltaMutations) {
           const exportedBinary = dbInstance.export();
           const updatedBuffer = exportedBinary.buffer.slice(
             exportedBinary.byteOffset,
@@ -1210,6 +1269,8 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
               maxDate: string;
               totalComputed: number;
               eodMacroSnapshot?: EodMacroSnapshot;
+              corporateAlerts: CorporateActionAlertItem[];
+              nifty500Constituents: Nifty500ConstituentMeta[];
             }
           | undefined;
         try {
@@ -1230,6 +1291,8 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           status,
           computedMetrics: deltaComputedMetrics?.metrics,
           eodMacroSnapshot: deltaComputedMetrics?.eodMacroSnapshot,
+          corporateAlerts: deltaComputedMetrics?.corporateAlerts,
+          nifty500Constituents: deltaComputedMetrics?.nifty500Constituents,
         } as SyncDeltasResultResponse);
         break;
       }
@@ -1467,6 +1530,8 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           maxDate: calc.maxDate,
           totalComputed: calc.totalComputed,
           eodMacroSnapshot: calc.eodMacroSnapshot,
+          corporateAlerts: calc.corporateAlerts,
+          nifty500Constituents: calc.nifty500Constituents,
         } as LatestMetricsResultResponse);
         break;
       }

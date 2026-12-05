@@ -9,6 +9,8 @@
 import type { Database } from 'sql.js';
 import { getExpectedLatestTradingDateIST } from './syncScheduleUtils';
 import { getDeltaSyncMeta, saveDeltaSyncMeta } from './indexedDbStorage';
+import { CorporateActionAlertItem } from '../types';
+import { normalizeCorporateActionAlert } from './corporateActionsFeed';
 
 export const DELTA_SYNC_ENDPOINT =
   'https://gulatimayank21-png.github.io/MonetaOS_M1/latest_deltas.json';
@@ -33,6 +35,20 @@ export interface MacroDeltaPayloadItem {
   volume: number | string;
 }
 
+export interface RefreshSymbolPayloadItem {
+  symbol: string;
+  reason?: string;
+  candle_count?: number;
+  candles: DeltaPayloadItem[];
+}
+
+export interface DeltaNifty500ConstituentItem {
+  symbol: string;
+  company_name?: string;
+  industry?: string;
+  isin?: string;
+}
+
 export interface DeltaPayload {
   updated_at?: string;
   target_date?: string;
@@ -41,6 +57,10 @@ export interface DeltaPayload {
   active_trading_days?: string[];
   record_count?: number;
   macro_count?: number;
+  nifty500_count?: number;
+  nifty500_constituents?: Array<string | DeltaNifty500ConstituentItem>;
+  corporate_alerts?: any[];
+  refresh_symbols?: RefreshSymbolPayloadItem[];
   data: DeltaPayloadItem[];
   macro_data?: MacroDeltaPayloadItem[];
 }
@@ -56,6 +76,11 @@ export interface MissingStocksAudit {
 export interface DeltaSyncResult {
   syncedCount: number;
   macroSyncedCount?: number;
+  refreshedSymbolsCount?: number;
+  refreshedSymbols?: string[];
+  constituentsUpdated?: boolean;
+  nifty500Count?: number;
+  corporateAlertsCount?: number;
   maxDate: string;
   maxMacroDate?: string;
   previousMaxDate: string;
@@ -420,6 +445,47 @@ export async function syncLatestDeltas(
       }
     }
 
+    // Normalize incoming Nifty 500 constituents & corporate action alerts & refresh symbols
+    const rawConstituents = Array.isArray(payload.nifty500_constituents)
+      ? payload.nifty500_constituents
+      : [];
+    const normalizedConstituents: DeltaNifty500ConstituentItem[] = [];
+    const n500SymbolSet = new Set<string>();
+    for (const c of rawConstituents) {
+      const sym = (typeof c === 'string' ? c : c?.symbol || '')
+        .trim()
+        .toUpperCase()
+        .replace(/\.NS$/i, '');
+      if (!sym || n500SymbolSet.has(sym)) continue;
+      n500SymbolSet.add(sym);
+      normalizedConstituents.push(
+        typeof c === 'string'
+          ? { symbol: sym }
+          : {
+              symbol: sym,
+              company_name: c.company_name,
+              industry: c.industry,
+              isin: c.isin,
+            }
+      );
+    }
+
+    // Ensure new Nifty 500 entrants are also accepted in activeTodaySet for Bhavcopy delta matching
+    for (const sym of n500SymbolSet) {
+      activeTodaySet.add(sym);
+    }
+
+    const refreshItems = Array.isArray(payload.refresh_symbols)
+      ? payload.refresh_symbols.filter(
+          (item) => item && item.symbol && Array.isArray(item.candles) && item.candles.length > 0
+        )
+      : [];
+
+    const rawAlerts = Array.isArray(payload.corporate_alerts) ? payload.corporate_alerts : [];
+    const normalizedAlerts: CorporateActionAlertItem[] = rawAlerts.map((a) =>
+      normalizeCorporateActionAlert(a, undefined, n500SymbolSet.size > 0 ? n500SymbolSet : undefined)
+    );
+
     // Filter remote data for records with trade_date > maxLocalDate and matching active symbol
     const matchingRecords = payload.data.filter((item) => {
       const tradeDate = item.trade_date;
@@ -448,7 +514,17 @@ export async function syncLatestDeltas(
       payload.target_date ||
       (coveredDates.length > 0 ? coveredDates[coveredDates.length - 1] : undefined);
 
-    if (matchingRecords.length === 0 && matchingMacroRecords.length === 0) {
+    const hasConstituentsUpdate = normalizedConstituents.length >= 100;
+    const hasRefreshSymbols = refreshItems.length > 0;
+    const hasAlertsUpdate = normalizedAlerts.length > 0;
+
+    if (
+      matchingRecords.length === 0 &&
+      matchingMacroRecords.length === 0 &&
+      !hasConstituentsUpdate &&
+      !hasRefreshSymbols &&
+      !hasAlertsUpdate
+    ) {
       await saveDeltaSyncMeta({
         lastExpectedDate: expectedLatestDate,
         lastLocalMaxDate: effectiveLocalMaxDate,
@@ -477,63 +553,164 @@ export async function syncLatestDeltas(
       `Upserting ${matchingRecords.length} stock candles and ${matchingMacroRecords.length} macro records into SQLite...`
     );
 
+    // Ensure auxiliary metadata tables exist before transaction
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS nifty500_active_constituents (
+        symbol TEXT PRIMARY KEY,
+        company_name TEXT,
+        industry TEXT,
+        isin TEXT,
+        updated_at TEXT
+      );
+      CREATE TABLE IF NOT EXISTS corporate_action_alerts (
+        id TEXT PRIMARY KEY,
+        symbol TEXT NOT NULL,
+        series TEXT,
+        subject TEXT,
+        action_type TEXT,
+        ex_date TEXT,
+        ex_date_iso TEXT,
+        record_date TEXT,
+        ca_broadcast_date TEXT,
+        is_macro_instrument INTEGER,
+        is_nifty500 INTEGER,
+        updated_at TEXT
+      );
+    `);
+
     // Step 4: Batch Atomic UPSERT (Fault-tolerant: continues inserting valid candles)
     db.exec('BEGIN TRANSACTION;');
 
     let upsertSucceeded = false;
 
-    // Primary attempt: standard SQLite ON CONFLICT(symbol, dateCol) DO UPDATE
-    if (matchingRecords.length > 0) {
-      try {
-        const upsertSql = `
-          INSERT INTO "${candleTable}" (symbol, ${dateCol}, open, high, low, close, volume)
-          VALUES (?, ?, ?, ?, ?, ?, ?)
-          ON CONFLICT(symbol, ${dateCol}) DO UPDATE SET
-            open = excluded.open,
-            high = excluded.high,
-            low = excluded.low,
-            close = excluded.close,
-            volume = excluded.volume;
-        `;
-        const stmt = db.prepare(upsertSql);
-
-        for (const row of matchingRecords) {
-          stmt.run([
-            row.symbol,
-            row.trade_date,
-            Number(row.open),
-            Number(row.high),
-            Number(row.low),
-            Number(row.close),
-            Number(row.volume || 0),
-          ]);
-        }
-        stmt.free();
-        upsertSucceeded = true;
-      } catch (conflictErr) {
-        console.warn('[EOD Delta Sync] ON CONFLICT failed, trying INSERT OR REPLACE fallback:', conflictErr);
-      }
-
-      // Fallback attempt: INSERT OR REPLACE
+    const upsertCandleBatch = (rows: DeltaPayloadItem[]) => {
+      if (rows.length === 0) return;
       if (!upsertSucceeded) {
-        const replaceSql = `
-          INSERT OR REPLACE INTO "${candleTable}" (symbol, ${dateCol}, open, high, low, close, volume)
-          VALUES (?, ?, ?, ?, ?, ?, ?);
-        `;
-        const stmt = db.prepare(replaceSql);
-        for (const row of matchingRecords) {
-          stmt.run([
-            row.symbol,
-            row.trade_date,
-            Number(row.open),
-            Number(row.high),
-            Number(row.low),
-            Number(row.close),
-            Number(row.volume || 0),
-          ]);
+        try {
+          const upsertSql = `
+            INSERT INTO "${candleTable}" (symbol, ${dateCol}, open, high, low, close, volume)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(symbol, ${dateCol}) DO UPDATE SET
+              open = excluded.open,
+              high = excluded.high,
+              low = excluded.low,
+              close = excluded.close,
+              volume = excluded.volume;
+          `;
+          const stmt = db.prepare(upsertSql);
+
+          for (const row of rows) {
+            stmt.run([
+              row.symbol,
+              row.trade_date,
+              Number(row.open),
+              Number(row.high),
+              Number(row.low),
+              Number(row.close),
+              Number(row.volume || 0),
+            ]);
+          }
+          stmt.free();
+          upsertSucceeded = true;
+          return;
+        } catch (conflictErr) {
+          console.warn('[EOD Delta Sync] ON CONFLICT failed, trying INSERT OR REPLACE fallback:', conflictErr);
         }
-        stmt.free();
       }
+
+      const replaceSql = `
+        INSERT OR REPLACE INTO "${candleTable}" (symbol, ${dateCol}, open, high, low, close, volume)
+        VALUES (?, ?, ?, ?, ?, ?, ?);
+      `;
+      const stmt = db.prepare(replaceSql);
+      for (const row of rows) {
+        stmt.run([
+          row.symbol,
+          row.trade_date,
+          Number(row.open),
+          Number(row.high),
+          Number(row.low),
+          Number(row.close),
+          Number(row.volume || 0),
+        ]);
+      }
+      stmt.free();
+    };
+
+    if (matchingRecords.length > 0) {
+      upsertCandleBatch(matchingRecords);
+    }
+
+    // Apply split-/bonus-adjusted Yahoo history refreshes AFTER Bhavcopy upserts,
+    // replacing historical candles up to maxYahooDate while preserving any newer post-ex-date Bhavcopy row.
+    const refreshedSymbols: string[] = [];
+    if (hasRefreshSymbols) {
+      for (const item of refreshItems) {
+        const cleanSym = item.symbol.trim().toUpperCase().replace(/\.NS$/i, '');
+        let maxYahooDate = '';
+        const normalizedCandles: DeltaPayloadItem[] = [];
+        for (const c of item.candles) {
+          if (!c.trade_date || Number(c.close) <= 0) continue;
+          if (!maxYahooDate || c.trade_date > maxYahooDate) maxYahooDate = c.trade_date;
+          normalizedCandles.push({ ...c, symbol: cleanSym });
+        }
+        if (normalizedCandles.length > 0 && maxYahooDate) {
+          db.run(
+            `DELETE FROM "${candleTable}" WHERE UPPER(symbol) IN (?, ?) AND "${dateCol}" <= ?;`,
+            [cleanSym, `${cleanSym}.NS`, maxYahooDate]
+          );
+          upsertCandleBatch(normalizedCandles);
+          refreshedSymbols.push(cleanSym);
+        }
+      }
+    }
+
+    // Persist active Nifty 500 constituent list (from official ind_nifty500list.csv)
+    let constituentsUpdated = false;
+    if (hasConstituentsUpdate) {
+      const updatedAt = payload.updated_at || new Date().toISOString();
+      db.exec('DELETE FROM nifty500_active_constituents;');
+      const n500Stmt = db.prepare(
+        `INSERT OR REPLACE INTO nifty500_active_constituents (symbol, company_name, industry, isin, updated_at) VALUES (?, ?, ?, ?, ?);`
+      );
+      for (const c of normalizedConstituents) {
+        n500Stmt.run([
+          c.symbol,
+          c.company_name || null,
+          c.industry || null,
+          c.isin || null,
+          updatedAt,
+        ]);
+      }
+      n500Stmt.free();
+      constituentsUpdated = true;
+    }
+
+    // Persist corporate action alerts into SQLite for instant offline access
+    if (hasAlertsUpdate) {
+      const updatedAt = payload.updated_at || new Date().toISOString();
+      db.exec('DELETE FROM corporate_action_alerts;');
+      const alertStmt = db.prepare(
+        `INSERT OR REPLACE INTO corporate_action_alerts (id, symbol, series, subject, action_type, ex_date, ex_date_iso, record_date, ca_broadcast_date, is_macro_instrument, is_nifty500, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`
+      );
+      for (const a of normalizedAlerts) {
+        const alertId = `${a.symbol}|${a.exDateIso || a.exDate || ''}|${a.subject}`;
+        alertStmt.run([
+          alertId,
+          a.symbol,
+          a.series || null,
+          a.subject,
+          a.actionType,
+          a.exDate || null,
+          a.exDateIso || null,
+          a.recordDate || null,
+          a.caBroadcastDate || null,
+          a.isMacroInstrument ? 1 : 0,
+          a.isNifty500 ? 1 : 0,
+          updatedAt,
+        ]);
+      }
+      alertStmt.free();
     }
 
     // Upsert macro records into macro_daily table
@@ -594,9 +771,11 @@ export async function syncLatestDeltas(
     }
 
     const macroNote = macroUpsertCount > 0 ? ` + ${macroUpsertCount} macro records` : '';
+    const refreshNote =
+      refreshedSymbols.length > 0 ? ` • Refreshed adjusted history for ${refreshedSymbols.join(', ')}` : '';
     const successMessage = hasMissingStocks
-      ? `Synced ${matchingRecords.length} candles${macroNote} through ${newMaxDate} (${missingAudits.length} dates had missing constituents)`
-      : `✅ Database synced: ${matchingRecords.length} stock candles${macroNote} added through ${newMaxDate}.`;
+      ? `Synced ${matchingRecords.length} candles${macroNote} through ${newMaxDate} (${missingAudits.length} dates had missing constituents)${refreshNote}`
+      : `✅ Database synced: ${matchingRecords.length} stock candles${macroNote} added through ${newMaxDate}.${refreshNote}`;
 
     const newHasMacroBaseline = newMaxMacroDate !== '2015-01-01';
     const newEffectiveLocalMaxDate =
@@ -616,6 +795,11 @@ export async function syncLatestDeltas(
     return {
       syncedCount: matchingRecords.length,
       macroSyncedCount: macroUpsertCount,
+      refreshedSymbolsCount: refreshedSymbols.length,
+      refreshedSymbols,
+      constituentsUpdated,
+      nifty500Count: hasConstituentsUpdate ? normalizedConstituents.length : undefined,
+      corporateAlertsCount: normalizedAlerts.length,
       maxDate: newMaxDate,
       maxMacroDate: newMaxMacroDate,
       previousMaxDate: maxLocalDate,

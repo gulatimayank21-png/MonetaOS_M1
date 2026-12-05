@@ -18,6 +18,7 @@ import {
   Eye,
   EyeOff,
   AlertTriangle,
+  CalendarClock,
 } from 'lucide-react';
 import {
   PortfolioLedgerState,
@@ -30,10 +31,12 @@ import {
   generateRebalanceOrders,
 } from '../utils/portfolioLedgerManager';
 import { evaluateUniverseMomentum } from '../utils/quantEngine';
-import { EodMacroSnapshot, FilterSettings, StockRecord } from '../types';
+import { CorporateActionAlertItem, EodMacroSnapshot, FilterSettings, StockRecord } from '../types';
 import { useMacroCircuitBreakers } from '../hooks/useMacroCircuitBreakers';
 import { RebalanceStagingGrid } from './staging/RebalanceStagingGrid';
 import { SummaryComparisonGuide } from './SummaryComparisonGuide';
+import { CorporateActionBadge } from './CorporateActionBadge';
+import { formatCorporateActionExLabel } from '../utils/corporateActionsFeed';
 
 interface StrategyCockpitViewProps {
   ledger: PortfolioLedgerState;
@@ -45,6 +48,8 @@ interface StrategyCockpitViewProps {
   eodTradeDate?: string;
   isEodDataReady?: boolean;
   eodMacroSnapshot?: EodMacroSnapshot | null;
+  corporateActionsMap?: Map<string, CorporateActionAlertItem[]>;
+  onNavigateToCorporateActions?: () => void;
 }
 
 export const StrategyCockpitView: React.FC<StrategyCockpitViewProps> = ({
@@ -57,6 +62,8 @@ export const StrategyCockpitView: React.FC<StrategyCockpitViewProps> = ({
   eodTradeDate,
   isEodDataReady = false,
   eodMacroSnapshot,
+  corporateActionsMap,
+  onNavigateToCorporateActions,
 }) => {
   // Fetch finalized EOD macro telemetry & circuit breakers
   const macro = useMacroCircuitBreakers(undefined, universeStocks, eodMacroSnapshot);
@@ -119,6 +126,28 @@ export const StrategyCockpitView: React.FC<StrategyCockpitViewProps> = ({
     return evaluateUniverseMomentum(universeStocks, universeFilters);
   }, [universeStocks, universeFilters]);
   const qualifiedRankedStocks = qualifiedEval.rankedStocks;
+
+  const upcomingCockpitAlerts = useMemo(() => {
+    if (!corporateActionsMap || corporateActionsMap.size === 0) return [];
+    const seen = new Set<string>();
+    const items: Array<{ ticker: string; alert: CorporateActionAlertItem; context: string }> = [];
+    const addIfMatch = (rawTicker: string, context: string) => {
+      const key = rawTicker.toUpperCase().replace(/\.NS$/i, '');
+      if (seen.has(key)) return;
+      const list = corporateActionsMap.get(key);
+      if (list && list.length > 0) {
+        seen.add(key);
+        items.push({ ticker: key, alert: list[0], context });
+      }
+    };
+    for (const h of ledger.holdings) {
+      if (h.quantity > 0) addIfMatch(h.ticker, 'Held');
+    }
+    for (const s of qualifiedRankedStocks) {
+      addIfMatch(s.ticker, 'Momentum');
+    }
+    return items;
+  }, [corporateActionsMap, ledger.holdings, qualifiedRankedStocks]);
 
   // Compute Rank-Decay Target Weights strictly from qualifiedRankedStocks.slice(0, 10):
   // Formula: Wi = 1 / (Rank^0.65) normalized to 100%, capped at 25% single stock maximum
@@ -593,6 +622,32 @@ export const StrategyCockpitView: React.FC<StrategyCockpitViewProps> = ({
           </div>
         </div>
 
+        {upcomingCockpitAlerts.length > 0 && (
+          <div className="p-3 rounded-xl bg-amber-50/90 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-amber-950">
+            <div className="flex items-center gap-2 flex-wrap">
+              <CalendarClock className="w-4 h-4 text-amber-700 shrink-0" />
+              <span className="font-bold">
+                Upcoming Corporate Actions on Portfolio / Qualified Leaders ({upcomingCockpitAlerts.length}):
+              </span>
+              {upcomingCockpitAlerts.slice(0, 6).map(({ ticker, alert, context }, idx) => (
+                <span key={ticker} className="font-mono text-[11px] font-semibold">
+                  {idx > 0 ? '• ' : ''}
+                  {ticker} [{context}] ({alert.actionType} Ex {formatCorporateActionExLabel(alert)})
+                </span>
+              ))}
+            </div>
+            {onNavigateToCorporateActions && (
+              <button
+                type="button"
+                onClick={onNavigateToCorporateActions}
+                className="text-[11px] font-bold text-amber-900 hover:text-amber-950 underline shrink-0 self-start sm:self-auto cursor-pointer"
+              >
+                View All Corp Actions →
+              </button>
+            )}
+          </div>
+        )}
+
         {qualifiedRankedStocks.length === 0 ? (
           <div className="text-xs text-slate-500 py-3 text-center bg-slate-50 rounded-xl border border-slate-100">
             No constituents currently pass all hard Momentum Universe gatekeepers.
@@ -607,12 +662,18 @@ export const StrategyCockpitView: React.FC<StrategyCockpitViewProps> = ({
               const isHeld = ledger.holdings.some(
                 (h) => h.ticker.toUpperCase() === stock.ticker.toUpperCase()
               );
+              const tickerActions = corporateActionsMap?.get(
+                stock.ticker.toUpperCase().replace(/\.NS$/i, '')
+              );
+              const hasUpcomingAction = Boolean(tickerActions && tickerActions.length > 0);
               const eodClose = stock.lastClose || stock.cmp;
               return (
                 <div
                   key={stock.ticker}
                   className={`p-2.5 rounded-xl border text-xs flex items-center justify-between gap-2 ${
-                    rank <= 10
+                    hasUpcomingAction
+                      ? 'bg-amber-50/60 border-amber-300 ring-1 ring-amber-200'
+                      : rank <= 10
                       ? 'bg-emerald-50/50 border-emerald-200/90'
                       : rank <= 35
                       ? 'bg-slate-50 border-slate-200'
@@ -620,7 +681,7 @@ export const StrategyCockpitView: React.FC<StrategyCockpitViewProps> = ({
                   }`}
                 >
                   <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-1.5 flex-wrap">
                       <span className="px-1.5 py-0.5 rounded bg-slate-900 text-white font-mono text-[10px] font-bold">
                         #{rank}
                       </span>
@@ -630,6 +691,7 @@ export const StrategyCockpitView: React.FC<StrategyCockpitViewProps> = ({
                           HELD
                         </span>
                       )}
+                      <CorporateActionBadge alerts={tickerActions} compact />
                     </div>
                     <div className="text-[10px] text-slate-500 font-mono mt-1">
                       EOD ₹{eodClose.toLocaleString('en-IN', { maximumFractionDigits: 1 })} • Score{' '}
@@ -953,6 +1015,7 @@ export const StrategyCockpitView: React.FC<StrategyCockpitViewProps> = ({
               additionalCapital={activeAdditionalCapital}
               eodTradeDate={activeEodAnchorDate}
               snapshotEodDate={snapshotEodDate}
+              corporateActionsMap={corporateActionsMap}
             />
           </div>
         ) : (

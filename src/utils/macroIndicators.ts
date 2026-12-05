@@ -330,7 +330,25 @@ export function buildMacroDailyTimeline(matrix: InMemMarketMatrix): MacroDailyTi
     symbolDma200.set(sym, dma200Arr);
   }
 
-  // 5. Aggregate Daily Market Breadth across all active stocks on each trading date
+  // 5. Aggregate Daily Market Breadth across point-in-time Nifty 500 constituents on each trading date
+  const indexHistoryBySymbol = new Map<
+    string,
+    Array<{ effectiveFrom: string; effectiveTo: string | null }>
+  >();
+  if (matrix.indexHistory && matrix.indexHistory.length > 0) {
+    for (let h = 0; h < matrix.indexHistory.length; h++) {
+      const entry = matrix.indexHistory[h];
+      const key = entry.symbol.trim().toUpperCase().replace(/\.NS$/i, '');
+      let list = indexHistoryBySymbol.get(key);
+      if (!list) {
+        list = [];
+        indexHistoryBySymbol.set(key, list);
+      }
+      list.push({ effectiveFrom: entry.effectiveFrom, effectiveTo: entry.effectiveTo });
+    }
+  }
+  const hasReconstitutionData = indexHistoryBySymbol.size > 0;
+
   for (let i = 0; i < len; i++) {
     const d = allDates[i];
     let totalActive = 0;
@@ -340,6 +358,21 @@ export function buildMacroDailyTimeline(matrix: InMemMarketMatrix): MacroDailyTi
 
     for (let s = 0; s < symbols.length; s++) {
       const sym = symbols[s];
+      if (hasReconstitutionData) {
+        const cleanSym = sym.trim().toUpperCase().replace(/\.NS$/i, '');
+        const windows = indexHistoryBySymbol.get(cleanSym);
+        if (!windows) continue;
+        let inIndex = false;
+        for (let w = 0; w < windows.length; w++) {
+          const win = windows[w];
+          if (win.effectiveFrom <= d && (win.effectiveTo === null || win.effectiveTo > d)) {
+            inIndex = true;
+            break;
+          }
+        }
+        if (!inIndex) continue;
+      }
+
       const dateMap = symbolDateIdx.get(sym);
       const cIdx = dateMap ? dateMap.get(d) : undefined;
       if (cIdx === undefined || cIdx < 50) continue; // Requires at least 50 days of trading

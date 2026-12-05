@@ -30,6 +30,7 @@ import {
   FileText,
   BookOpen,
   RotateCcw,
+  CalendarClock,
 } from 'lucide-react';
 import {
   PortfolioLedgerState,
@@ -46,7 +47,7 @@ import {
   generateTradebookCsv,
   clearAllPortfolioLedgerTransactions,
 } from '../utils/portfolioLedgerManager';
-import { FilterSettings, StockRecord } from '../types';
+import { CorporateActionAlertItem, FilterSettings, StockRecord } from '../types';
 import { evaluateUniverseMomentum } from '../utils/quantEngine';
 import { HoldingsLotDrawer } from './ledger/HoldingsLotDrawer';
 import { TradebookHistoryView } from './ledger/TradebookHistoryView';
@@ -55,6 +56,8 @@ import { CapitalCustomizationModal } from './ledger/CapitalCustomizationModal';
 import { EditPositionModal } from './ledger/EditPositionModal';
 import { DeleteConfirmModal } from './ledger/DeleteConfirmModal';
 import { TickerAutocompleteInput, TickerCandidate } from './ledger/TickerAutocompleteInput';
+import { CorporateActionBadge } from './CorporateActionBadge';
+import { formatCorporateActionExLabel } from '../utils/corporateActionsFeed';
 
 interface PortfolioLedgerViewProps {
   ledger: PortfolioLedgerState;
@@ -62,6 +65,8 @@ interface PortfolioLedgerViewProps {
   universeStocks: StockRecord[];
   universeFilters?: Partial<FilterSettings>;
   onNavigateToCockpit?: () => void;
+  corporateActionsMap?: Map<string, CorporateActionAlertItem[]>;
+  onNavigateToCorporateActions?: () => void;
 }
 
 export const PortfolioLedgerView: React.FC<PortfolioLedgerViewProps> = ({
@@ -70,6 +75,8 @@ export const PortfolioLedgerView: React.FC<PortfolioLedgerViewProps> = ({
   universeStocks,
   universeFilters,
   onNavigateToCockpit,
+  corporateActionsMap,
+  onNavigateToCorporateActions,
 }) => {
   // Navigation View Tab: Holdings vs Tradebook vs Closed
   const [activeLedgerTab, setActiveLedgerTab] = useState<'HOLDINGS' | 'TRADEBOOK' | 'CLOSED'>('HOLDINGS');
@@ -93,6 +100,20 @@ export const PortfolioLedgerView: React.FC<PortfolioLedgerViewProps> = ({
   const [addLotModalPosition, setAddLotModalPosition] = useState<HoldingPosition | null>(null);
   const [editPositionModalPosition, setEditPositionModalPosition] = useState<HoldingPosition | null>(null);
   const [deleteModalPosition, setDeleteModalPosition] = useState<HoldingPosition | null>(null);
+
+  const upcomingPortfolioAlerts = useMemo(() => {
+    if (!corporateActionsMap || corporateActionsMap.size === 0) return [];
+    const list: Array<{ ticker: string; alert: CorporateActionAlertItem }> = [];
+    for (const h of ledger.holdings) {
+      if (h.quantity <= 0) continue;
+      const key = h.ticker.toUpperCase().replace(/\.NS$/i, '');
+      const alerts = corporateActionsMap.get(key);
+      if (alerts && alerts.length > 0) {
+        list.push({ ticker: key, alert: alerts[0] });
+      }
+    }
+    return list;
+  }, [ledger.holdings, corporateActionsMap]);
   const [isRealizedLedgerExpanded, setIsRealizedLedgerExpanded] = useState(true);
 
   // Inline editing state: { positionId, field: 'quantity' | 'cost', value: number }
@@ -1021,6 +1042,32 @@ export const PortfolioLedgerView: React.FC<PortfolioLedgerViewProps> = ({
             </div>
           </div>
 
+          {upcomingPortfolioAlerts.length > 0 && (
+            <div className="px-4 sm:px-5 py-2.5 bg-amber-50/90 border-b border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-amber-950">
+              <div className="flex items-center gap-2 flex-wrap">
+                <CalendarClock className="w-4 h-4 text-amber-700 shrink-0" />
+                <span className="font-bold">
+                  Upcoming Corporate Actions in Your Portfolio ({upcomingPortfolioAlerts.length}):
+                </span>
+                {upcomingPortfolioAlerts.map(({ ticker, alert }, idx) => (
+                  <span key={ticker} className="font-mono text-[11px] font-semibold">
+                    {idx > 0 ? '• ' : ''}
+                    {ticker} ({alert.actionType} Ex {formatCorporateActionExLabel(alert)})
+                  </span>
+                ))}
+              </div>
+              {onNavigateToCorporateActions && (
+                <button
+                  type="button"
+                  onClick={onNavigateToCorporateActions}
+                  className="text-[11px] font-bold text-amber-900 hover:text-amber-950 underline shrink-0 self-start sm:self-auto cursor-pointer"
+                >
+                  View Corp Actions →
+                </button>
+              )}
+            </div>
+          )}
+
         {/* Mobile Holdings Stacked Cards (Visible on Phones and Tablets < md) */}
         <div className="block md:hidden divide-y divide-slate-100 p-3 space-y-3">
           {processedHoldings.length === 0 ? (
@@ -1061,12 +1108,20 @@ export const PortfolioLedgerView: React.FC<PortfolioLedgerViewProps> = ({
               const isGain = h.unrealizedPnL >= 0;
               const isLotsExpanded = expandedLotIds.has(h.id);
               const lotCount = h.lots && h.lots.length > 0 ? h.lots.length : 1;
+              const tickerActions = corporateActionsMap?.get(
+                h.ticker.toUpperCase().replace(/\.NS$/i, '')
+              );
+              const hasUpcomingAction = Boolean(tickerActions && tickerActions.length > 0);
 
               return (
                 <div
                   key={h.id}
                   className={`p-3.5 rounded-2xl border transition-all ${
-                    isLotsExpanded ? 'bg-slate-50/80 border-slate-300' : 'bg-white border-slate-200 shadow-2xs'
+                    hasUpcomingAction
+                      ? 'bg-amber-50/45 border-amber-300 border-l-4 border-l-amber-500'
+                      : isLotsExpanded
+                      ? 'bg-slate-50/80 border-slate-300'
+                      : 'bg-white border-slate-200 shadow-2xs'
                   }`}
                 >
                   {/* Top Header: Ticker, Badges, and Lot Pill */}
@@ -1100,6 +1155,7 @@ export const PortfolioLedgerView: React.FC<PortfolioLedgerViewProps> = ({
                             <Layers className="w-2.5 h-2.5" />
                             <span>{lotCount} lot{lotCount > 1 ? 's' : ''}</span>
                           </button>
+                          <CorporateActionBadge alerts={tickerActions} compact />
                         </div>
                         <div className="text-[11px] text-slate-500 font-sans flex items-center gap-1.5 flex-wrap mt-0.5">
                           <span className="truncate max-w-[165px]">
@@ -1415,12 +1471,20 @@ export const PortfolioLedgerView: React.FC<PortfolioLedgerViewProps> = ({
                   const isGain = h.unrealizedPnL >= 0;
                   const isLotsExpanded = expandedLotIds.has(h.id);
                   const lotCount = h.lots && h.lots.length > 0 ? h.lots.length : 1;
+                  const tickerActions = corporateActionsMap?.get(
+                    h.ticker.toUpperCase().replace(/\.NS$/i, '')
+                  );
+                  const hasUpcomingAction = Boolean(tickerActions && tickerActions.length > 0);
 
                   return (
                     <React.Fragment key={h.id}>
                       <tr
                         className={`hover:bg-slate-50/70 transition-colors group ${
-                          isLotsExpanded ? 'bg-slate-50/60' : ''
+                          hasUpcomingAction
+                            ? 'bg-amber-50/45 border-l-4 border-l-amber-500'
+                            : isLotsExpanded
+                            ? 'bg-slate-50/60'
+                            : ''
                         }`}
                       >
                         {/* Ticker & Name */}
@@ -1470,6 +1534,7 @@ export const PortfolioLedgerView: React.FC<PortfolioLedgerViewProps> = ({
                                   <Layers className="w-2.5 h-2.5" />
                                   <span>{lotCount} lot{lotCount > 1 ? 's' : ''}</span>
                                 </button>
+                                <CorporateActionBadge alerts={tickerActions} compact />
                               </div>
                               <div className="text-[11px] text-slate-500 truncate max-w-[190px]">
                                 {h.name}

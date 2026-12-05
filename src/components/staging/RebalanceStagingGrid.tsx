@@ -29,7 +29,8 @@ import {
   ExecutionFailureReason,
   commitRebalanceOrderFills,
 } from '../../utils/portfolioLedgerManager';
-import { StockRecord } from '../../types';
+import { CorporateActionAlertItem, StockRecord } from '../../types';
+import { CorporateActionBadge } from '../CorporateActionBadge';
 
 interface RebalanceStagingGridProps {
   ledger: PortfolioLedgerState;
@@ -51,6 +52,7 @@ interface RebalanceStagingGridProps {
   additionalCapital?: number;
   eodTradeDate?: string;
   snapshotEodDate?: string;
+  corporateActionsMap?: Map<string, CorporateActionAlertItem[]>;
 }
 
 export const RebalanceStagingGrid: React.FC<RebalanceStagingGridProps> = ({
@@ -65,6 +67,7 @@ export const RebalanceStagingGrid: React.FC<RebalanceStagingGridProps> = ({
   additionalCapital = 0,
   eodTradeDate,
   snapshotEodDate,
+  corporateActionsMap,
 }) => {
   // Tab view: 'RETRY_QUEUE' | 'COMPLETED' | 'ALL'
   const [activeTab, setActiveTab] = useState<'RETRY_QUEUE' | 'COMPLETED' | 'ALL'>('RETRY_QUEUE');
@@ -584,12 +587,18 @@ export const RebalanceStagingGrid: React.FC<RebalanceStagingGridProps> = ({
                 const isLocked = order.failureReason !== 'None';
                 const isUpperCircuit = order.failureReason === 'Upper Circuit Hit';
                 const isLowCash = order.failureReason === 'Insufficient Cash';
+                const tickerActions = corporateActionsMap?.get(
+                  order.ticker.toUpperCase().replace(/\.NS$/i, '')
+                );
+                const hasUpcomingAction = Boolean(tickerActions && tickerActions.length > 0);
 
                 return (
                   <div
                     key={order.id}
                     className={`p-3.5 rounded-xl border transition-all ${
-                      isLocked
+                      hasUpcomingAction
+                        ? 'bg-amber-50/50 border-amber-300 border-l-4 border-l-amber-500'
+                        : isLocked
                         ? 'bg-amber-50/40 border-amber-200'
                         : 'bg-white border-slate-200 shadow-2xs'
                     }`}
@@ -609,6 +618,7 @@ export const RebalanceStagingGrid: React.FC<RebalanceStagingGridProps> = ({
                             <span className="font-bold text-slate-950 font-sans text-sm">
                               {order.ticker}
                             </span>
+                            <CorporateActionBadge alerts={tickerActions} compact />
                             {isLocked && (
                               <span
                                 className={`px-1.5 py-0.2 rounded text-[9px] font-mono font-bold flex items-center gap-0.5 ${
@@ -805,12 +815,20 @@ export const RebalanceStagingGrid: React.FC<RebalanceStagingGridProps> = ({
                     const isLocked = order.failureReason !== 'None';
                     const isUpperCircuit = order.failureReason === 'Upper Circuit Hit';
                     const isLowCash = order.failureReason === 'Insufficient Cash';
+                    const tickerActions = corporateActionsMap?.get(
+                      order.ticker.toUpperCase().replace(/\.NS$/i, '')
+                    );
+                    const hasUpcomingAction = Boolean(tickerActions && tickerActions.length > 0);
 
                     return (
                       <tr
                         key={order.id}
                         className={`hover:bg-slate-50/70 transition-colors ${
-                          isLocked ? 'bg-amber-50/30' : ''
+                          hasUpcomingAction
+                            ? 'bg-amber-50/45 border-l-4 border-l-amber-500'
+                            : isLocked
+                            ? 'bg-amber-50/30'
+                            : ''
                         }`}
                       >
                         {/* Checkbox */}
@@ -831,8 +849,9 @@ export const RebalanceStagingGrid: React.FC<RebalanceStagingGridProps> = ({
 
                         {/* Ticker & Name */}
                         <td className="py-3 px-3">
-                          <div className="font-bold text-slate-950 font-sans flex items-center gap-1.5">
+                          <div className="font-bold text-slate-950 font-sans flex items-center gap-1.5 flex-wrap">
                             <span>{order.ticker}</span>
+                            <CorporateActionBadge alerts={tickerActions} compact />
                             {isLocked && (
                               <span
                                 className={`px-1.5 py-0.2 rounded text-[10px] font-mono font-bold flex items-center gap-0.5 ${

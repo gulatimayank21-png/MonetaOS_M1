@@ -20,7 +20,14 @@ import type {
   ErrorResponse,
   DbStatusData,
 } from '../workers/dbWorker';
-import { BacktestConfig, BacktestSummary, ComputedStockMetric, EodMacroSnapshot } from '../types';
+import {
+  BacktestConfig,
+  BacktestSummary,
+  ComputedStockMetric,
+  CorporateActionAlertItem,
+  EodMacroSnapshot,
+  Nifty500ConstituentMeta,
+} from '../types';
 import { publishEodMacroSnapshot } from './useMacroCircuitBreakers';
 import {
   APP_DB_VERSION,
@@ -42,6 +49,8 @@ export interface UseHistoricalDataSyncReturn {
   hasCachedData: boolean;
   latestComputedMetrics: ComputedStockMetric[] | null;
   eodMacroSnapshot: EodMacroSnapshot | null;
+  corporateAlerts: CorporateActionAlertItem[];
+  nifty500Constituents: Nifty500ConstituentMeta[];
   latestReleaseVersion: string;
   isCheckingRelease: boolean;
   isSyncingDeltas: boolean;
@@ -64,6 +73,8 @@ export function useHistoricalDataSync(): UseHistoricalDataSyncReturn {
   const [hasCachedData, setHasCachedData] = useState<boolean>(false);
   const [latestComputedMetrics, setLatestComputedMetrics] = useState<ComputedStockMetric[] | null>(null);
   const [eodMacroSnapshot, setEodMacroSnapshot] = useState<EodMacroSnapshot | null>(null);
+  const [corporateAlerts, setCorporateAlerts] = useState<CorporateActionAlertItem[]>([]);
+  const [nifty500Constituents, setNifty500Constituents] = useState<Nifty500ConstituentMeta[]>([]);
   const [latestReleaseVersion, setLatestReleaseVersion] = useState<string>(APP_DB_VERSION);
   const [isCheckingRelease, setIsCheckingRelease] = useState<boolean>(false);
   const [isSyncingDeltas, setIsSyncingDeltas] = useState<boolean>(false);
@@ -283,6 +294,12 @@ export function useHistoricalDataSync(): UseHistoricalDataSyncReturn {
             setEodMacroSnapshot(snap);
             publishEodMacroSnapshot(snap);
           }
+          if (Array.isArray(res.corporateAlerts) && res.corporateAlerts.length > 0) {
+            setCorporateAlerts(res.corporateAlerts);
+          }
+          if (Array.isArray(res.nifty500Constituents) && res.nifty500Constituents.length > 0) {
+            setNifty500Constituents(res.nifty500Constituents);
+          }
           setStatus('ready');
           setProgress(100);
           const syncNote = res.deltaSync && res.deltaSync.syncedCount > 0
@@ -320,6 +337,12 @@ export function useHistoricalDataSync(): UseHistoricalDataSyncReturn {
             setEodMacroSnapshot(snap);
             publishEodMacroSnapshot(snap);
           }
+          if (Array.isArray(res.corporateAlerts) && res.corporateAlerts.length > 0) {
+            setCorporateAlerts(res.corporateAlerts);
+          }
+          if (Array.isArray(res.nifty500Constituents) && res.nifty500Constituents.length > 0) {
+            setNifty500Constituents(res.nifty500Constituents);
+          }
           if (pending) {
             pending.resolve(res.result);
             pendingRequestsRef.current.delete(id);
@@ -335,6 +358,12 @@ export function useHistoricalDataSync(): UseHistoricalDataSyncReturn {
           if (res.eodMacroSnapshot) {
             setEodMacroSnapshot(res.eodMacroSnapshot);
             publishEodMacroSnapshot(res.eodMacroSnapshot);
+          }
+          if (Array.isArray(res.corporateAlerts) && res.corporateAlerts.length > 0) {
+            setCorporateAlerts(res.corporateAlerts);
+          }
+          if (Array.isArray(res.nifty500Constituents) && res.nifty500Constituents.length > 0) {
+            setNifty500Constituents(res.nifty500Constituents);
           }
           if (pending) {
             pending.resolve({
@@ -606,6 +635,8 @@ export function useHistoricalDataSync(): UseHistoricalDataSyncReturn {
     hasCachedData,
     latestComputedMetrics,
     eodMacroSnapshot,
+    corporateAlerts,
+    nifty500Constituents,
     latestReleaseVersion,
     isCheckingRelease,
     isSyncingDeltas,

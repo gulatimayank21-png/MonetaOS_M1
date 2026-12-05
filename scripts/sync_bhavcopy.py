@@ -21,6 +21,15 @@ TARGET_INDICES = {
     "NIFTY 500": "NIFTY 500",
     "INDIA VIX": "INDIA VIX"
 }
+NIFTY500_CSV_URLS = [
+    "https://nsearchives.nseindia.com/content/indices/ind_nifty500list.csv",
+    "https://archives.nseindia.com/content/indices/ind_nifty500list.csv",
+]
+SYMBOL_ALIASES = {
+    "ZOMATO": "ETERNAL",
+    "TATAMOTORS": "TMPV",
+}
+IST_TZ = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
 
 def clean_num(val, default=0.0):
     """Safely converts string numbers with commas to float."""
@@ -177,8 +186,116 @@ def fetch_macro_indices_deltas(target_date: datetime.date):
     print(f"Warning: No index candles could be fetched for {target_date}.")
     return []
 
-def fetch_corporate_action_alerts():
-    """Fetches upcoming corporate actions for stocks and monitors special ETFs."""
+def parse_nse_date_iso(raw_date):
+    """Parses NSE date strings like '05-Dec-2026' or '2026-12-05' into YYYY-MM-DD."""
+    if not raw_date:
+        return None
+    s = str(raw_date).strip()
+    if not s or s in ("-", "N/A", "null", "None"):
+        return None
+    for fmt in ("%d-%b-%Y", "%d-%B-%Y", "%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y"):
+        try:
+            return datetime.datetime.strptime(s, fmt).strftime("%Y-%m-%d")
+        except ValueError:
+            continue
+    return None
+
+def classify_corporate_action(subject: str) -> str:
+    s = (subject or "").lower()
+    if "split" in s or "sub-division" in s or "sub division" in s:
+        return "SPLIT"
+    if "bonus" in s:
+        return "BONUS"
+    if "demerger" in s or "spin-off" in s or "spin off" in s:
+        return "DEMERGER"
+    if "merger" in s or "amalgamation" in s:
+        return "MERGER"
+    return "OTHER"
+
+def fetch_nifty500_constituents():
+    """
+    Fetches the official NSE Nifty 500 constituent list (ind_nifty500list.csv).
+    Falls back to cached public/nifty500_constituents.json if NSE temporarily blocks/fails.
+    Returns (constituents_list, previous_symbols_set).
+    """
+    constituents_path = os.path.join(PUBLIC_DIR, "nifty500_constituents.json")
+    previous_symbols = set()
+    cached_constituents = []
+    if os.path.exists(constituents_path):
+        try:
+            with open(constituents_path, "r") as f:
+                cached = json.load(f)
+                cached_constituents = cached.get("constituents", []) or []
+                previous_symbols = {
+                    str(c.get("symbol", "")).strip().upper()
+                    for c in cached_constituents
+                    if c.get("symbol")
+                }
+        except Exception as e:
+            print(f"Warning: Could not read cached nifty500_constituents.json: {e}")
+    else:
+        try:
+            gh_res = requests.get(
+                "https://gulatimayank21-png.github.io/MonetaOS_M1/nifty500_constituents.json",
+                headers=HEADERS,
+                timeout=10,
+            )
+            if gh_res.status_code == 200:
+                cached = gh_res.json()
+                cached_constituents = cached.get("constituents", []) or []
+                previous_symbols = {
+                    str(c.get("symbol", "")).strip().upper()
+                    for c in cached_constituents
+                    if c.get("symbol")
+                }
+        except Exception:
+            pass
+
+    for url in NIFTY500_CSV_URLS:
+        print(f"Requesting official Nifty 500 constituent list from: {url}")
+        try:
+            res = requests.get(url, headers=HEADERS, timeout=20)
+            if res.status_code != 200:
+                continue
+            df = pd.read_csv(io.StringIO(res.text))
+            df.columns = [c.strip() for c in df.columns]
+
+            sym_col = next((c for c in df.columns if "symbol" in c.lower()), df.columns[2] if len(df.columns) > 2 else None)
+            name_col = next((c for c in df.columns if "company" in c.lower() and "name" in c.lower()), df.columns[0] if len(df.columns) > 0 else None)
+            ind_col = next((c for c in df.columns if "industry" in c.lower()), df.columns[1] if len(df.columns) > 1 else None)
+            isin_col = next((c for c in df.columns if "isin" in c.lower()), None)
+
+            if not sym_col:
+                continue
+
+            constituents = []
+            seen = set()
+            for _, row in df.iterrows():
+                raw_sym = str(row[sym_col]).strip().upper()
+                if not raw_sym or raw_sym == "NAN" or raw_sym.startswith("DUMMY"):
+                    continue
+                sym = SYMBOL_ALIASES.get(raw_sym, raw_sym)
+                if sym in seen:
+                    continue
+                seen.add(sym)
+                constituents.append({
+                    "symbol": sym,
+                    "company_name": str(row[name_col]).strip() if name_col else f"{sym} Ltd.",
+                    "industry": str(row[ind_col]).strip() if ind_col else "Diversified",
+                    "isin": str(row[isin_col]).strip() if isin_col else "",
+                })
+
+            if len(constituents) >= 400:
+                print(f"Successfully fetched {len(constituents)} active Nifty 500 constituents.")
+                return constituents, previous_symbols
+        except Exception as e:
+            print(f"Error reading Nifty 500 constituents from {url}: {e}")
+
+    print(f"Warning: Using cached Nifty 500 constituent list ({len(cached_constituents)} symbols).")
+    return cached_constituents, previous_symbols
+
+def fetch_corporate_action_alerts(nifty500_symbols_set):
+    """Fetches upcoming & recent corporate actions for stocks and monitors special ETFs."""
     session = requests.Session()
     session.headers.update({
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
@@ -187,6 +304,7 @@ def fetch_corporate_action_alerts():
     })
     
     alerts = []
+    seen_keys = set()
     try:
         session.get("https://www.nseindia.com/companies-listing/corporate-filings-actions", timeout=15)
         api_url = "https://www.nseindia.com/api/corporates-corporateActions?index=equities"
@@ -195,27 +313,133 @@ def fetch_corporate_action_alerts():
         if res.status_code == 200:
             actions = res.json()
             for act in actions:
-                subj = str(act.get("subject", "")).lower()
-                sym = str(act.get("symbol", "")).strip().upper()
+                subj_raw = str(act.get("subject", "")).strip()
+                subj = subj_raw.lower()
+                raw_sym = str(act.get("symbol", "")).strip().upper()
+                sym = SYMBOL_ALIASES.get(raw_sym, raw_sym)
 
-                if any(w in subj for w in ["split", "sub-division", "bonus", "merger", "amalgamation", "demerger"]):
+                if any(w in subj for w in ["split", "sub-division", "sub division", "bonus", "merger", "amalgamation", "demerger"]):
+                    ex_date_raw = act.get("exDate")
+                    ex_date_iso = parse_nse_date_iso(ex_date_raw)
+                    dedupe_key = (sym, ex_date_iso or str(ex_date_raw or ""), subj_raw)
+                    if dedupe_key in seen_keys:
+                        continue
+                    seen_keys.add(dedupe_key)
                     alerts.append({
                         "symbol": sym,
                         "series": act.get("series"),
-                        "subject": act.get("subject"),
-                        "ex_date": act.get("exDate"),
+                        "subject": subj_raw,
+                        "action_type": classify_corporate_action(subj_raw),
+                        "ex_date": ex_date_raw,
+                        "ex_date_iso": ex_date_iso,
                         "record_date": act.get("recDate"),
                         "ca_broadcast_date": act.get("bcStartDate"),
-                        "is_macro_instrument": sym in SPECIAL_ETFS
+                        "is_macro_instrument": sym in SPECIAL_ETFS,
+                        "is_nifty500": sym in nifty500_symbols_set,
                     })
     except Exception as e:
         print(f"Warning: Could not fetch corporate actions: {e}")
-        
+
+    # Retain cached alerts if NSE corporate actions endpoint failed completely
+    alerts_path = os.path.join(PUBLIC_DIR, "corporate_alerts.json")
+    if not alerts:
+        cached_alerts = []
+        if os.path.exists(alerts_path):
+            try:
+                with open(alerts_path, "r") as f:
+                    cached = json.load(f)
+                    cached_alerts = cached.get("alerts", []) or []
+            except Exception:
+                pass
+        else:
+            try:
+                gh_res = requests.get(
+                    "https://gulatimayank21-png.github.io/MonetaOS_M1/corporate_alerts.json",
+                    headers=HEADERS,
+                    timeout=10,
+                )
+                if gh_res.status_code == 200:
+                    cached_alerts = gh_res.json().get("alerts", []) or []
+            except Exception:
+                pass
+
+        if cached_alerts:
+            for a in cached_alerts:
+                sym = str(a.get("symbol", "")).strip().upper()
+                a["is_nifty500"] = sym in nifty500_symbols_set
+                if not a.get("action_type"):
+                    a["action_type"] = classify_corporate_action(a.get("subject", ""))
+                if not a.get("ex_date_iso"):
+                    a["ex_date_iso"] = parse_nse_date_iso(a.get("ex_date"))
+            return cached_alerts
+
     return alerts
+
+def fetch_yahoo_adjusted_history(symbol: str, range_str: str = "5y"):
+    """
+    Fetches split- & bonus-adjusted daily OHLCV candles from Yahoo Finance for a single NSE symbol.
+    Used a day+ after corporate action ex-dates or when new constituents enter Nifty 500.
+    """
+    yahoo_sym = f"{symbol}.NS"
+    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{yahoo_sym}?range={range_str}&interval=1d"
+    try:
+        res = requests.get(
+            url,
+            headers={"User-Agent": HEADERS["User-Agent"], "Accept": "application/json"},
+            timeout=20,
+        )
+        if res.status_code != 200:
+            print(f"Yahoo Finance returned status {res.status_code} for {yahoo_sym}")
+            return []
+
+        payload = res.json()
+        result = (payload.get("chart") or {}).get("result") or []
+        if not result:
+            return []
+
+        chart = result[0]
+        timestamps = chart.get("timestamp") or []
+        quote = ((chart.get("indicators") or {}).get("quote") or [{}])[0]
+        opens = quote.get("open") or []
+        highs = quote.get("high") or []
+        lows = quote.get("low") or []
+        closes = quote.get("close") or []
+        volumes = quote.get("volume") or []
+
+        by_date = {}
+        for idx, ts in enumerate(timestamps):
+            if ts is None or idx >= len(closes):
+                continue
+            c = closes[idx]
+            if c is None or (isinstance(c, float) and pd.isna(c)) or c <= 0:
+                continue
+            dt_str = datetime.datetime.fromtimestamp(ts, tz=IST_TZ).strftime("%Y-%m-%d")
+            o = opens[idx] if idx < len(opens) and opens[idx] is not None and not pd.isna(opens[idx]) else c
+            h = highs[idx] if idx < len(highs) and highs[idx] is not None and not pd.isna(highs[idx]) else c
+            l = lows[idx] if idx < len(lows) and lows[idx] is not None and not pd.isna(lows[idx]) else c
+            v = volumes[idx] if idx < len(volumes) and volumes[idx] is not None and not pd.isna(volumes[idx]) else 0
+            by_date[dt_str] = {
+                "symbol": symbol,
+                "trade_date": dt_str,
+                "open": round(float(o), 2),
+                "high": round(float(h), 2),
+                "low": round(float(l), 2),
+                "close": round(float(c), 2),
+                "volume": int(v),
+            }
+
+        return [by_date[d] for d in sorted(by_date.keys())]
+    except Exception as e:
+        print(f"Warning: Failed fetching Yahoo adjusted history for {yahoo_sym}: {e}")
+        return []
 
 def main():
     today = get_current_ist_date()
     print(f"Executing 7-day rolling sync starting from IST date: {today}")
+
+    constituents, previous_n500_symbols = fetch_nifty500_constituents()
+    nifty500_symbols = [c["symbol"] for c in constituents if c.get("symbol")]
+    nifty500_symbols_set = set(nifty500_symbols)
 
     all_stock_deltas = []
     all_macro_deltas = []
@@ -236,7 +460,39 @@ def main():
         all_stock_deltas.extend(stocks)
         all_macro_deltas.extend(etfs + indices)
 
-    alerts = fetch_corporate_action_alerts()
+    alerts = fetch_corporate_action_alerts(nifty500_symbols_set)
+
+    # Identify Nifty 500 / special ETF symbols needing full split-adjusted history refresh:
+    # 1) Passed corporate action ex-date within the past 7 days (at least 1 day after ex-date)
+    # 2) Newly added Nifty 500 constituents (compared to previous snapshot)
+    refresh_candidates = {}
+    window_start_iso = (today - datetime.timedelta(days=7)).strftime("%Y-%m-%d")
+    yesterday_iso = (today - datetime.timedelta(days=1)).strftime("%Y-%m-%d")
+
+    for a in alerts:
+        sym = a.get("symbol")
+        ex_iso = a.get("ex_date_iso")
+        if not sym or not ex_iso:
+            continue
+        if (sym in nifty500_symbols_set or a.get("is_macro_instrument")) and (window_start_iso <= ex_iso <= yesterday_iso):
+            refresh_candidates[sym] = f"{a.get('action_type', 'CORP_ACTION')} ex-date {ex_iso}"
+
+    if previous_n500_symbols and nifty500_symbols_set:
+        for new_sym in sorted(nifty500_symbols_set - previous_n500_symbols):
+            if new_sym not in refresh_candidates:
+                refresh_candidates[new_sym] = "New Nifty 500 constituent addition"
+
+    refresh_symbols = []
+    for sym, reason in list(refresh_candidates.items())[:20]:
+        print(f"Fetching Yahoo Finance adjusted history for {sym} ({reason})...")
+        candles = fetch_yahoo_adjusted_history(sym, range_str="5y")
+        if candles:
+            refresh_symbols.append({
+                "symbol": sym,
+                "reason": reason,
+                "candle_count": len(candles),
+                "candles": candles,
+            })
 
     start_date_str = (today - datetime.timedelta(days=6)).strftime("%Y-%m-%d")
     end_date_str = today.strftime("%Y-%m-%d")
@@ -248,6 +504,10 @@ def main():
         "active_trading_days": sorted(list(active_dates_collected)),
         "record_count": len(all_stock_deltas),
         "macro_count": len(all_macro_deltas),
+        "nifty500_count": len(constituents),
+        "nifty500_constituents": constituents,
+        "corporate_alerts": alerts,
+        "refresh_symbols": refresh_symbols,
         "data": all_stock_deltas,
         "macro_data": all_macro_deltas
     }
@@ -258,8 +518,16 @@ def main():
         "alerts": alerts
     }
 
+    output_constituents = {
+        "updated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "count": len(constituents),
+        "symbols": nifty500_symbols,
+        "constituents": constituents,
+    }
+
     deltas_path = os.path.join(PUBLIC_DIR, "latest_deltas.json")
     alerts_path = os.path.join(PUBLIC_DIR, "corporate_alerts.json")
+    constituents_path = os.path.join(PUBLIC_DIR, "nifty500_constituents.json")
 
     with open(deltas_path, "w") as f:
         json.dump(output_deltas, f)
@@ -267,11 +535,17 @@ def main():
     with open(alerts_path, "w") as f:
         json.dump(output_alerts, f, indent=2)
 
+    if constituents:
+        with open(constituents_path, "w") as f:
+            json.dump(output_constituents, f, indent=2)
+
     print(f"\n--- Sync Summary ---")
     print(f"Date Range: {start_date_str} to {end_date_str}")
     print(f"Trading Sessions Found: {len(active_dates_collected)}")
+    print(f"Active Nifty 500 Constituents: {len(constituents)}")
     print(f"Saved {len(all_stock_deltas)} total stock candles across rolling window to {deltas_path}")
     print(f"Saved {len(all_macro_deltas)} total macro candles to {deltas_path}")
+    print(f"Refreshed {len(refresh_symbols)} adjusted symbol histories via Yahoo Finance")
     print(f"Saved {len(alerts)} corporate action alerts to {alerts_path}")
 
 if __name__ == "__main__":

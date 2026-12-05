@@ -13,6 +13,7 @@ import {
   AlertCircle,
   Database,
   Bookmark,
+  CalendarClock,
 } from 'lucide-react';
 import { NSEIndexKey, NightlySyncStatus } from '../types';
 import { Layers, Activity, Compass, PieChart } from 'lucide-react';
@@ -20,9 +21,11 @@ import { Layers, Activity, Compass, PieChart } from 'lucide-react';
 interface HeaderProps {
   selectedIndex?: NSEIndexKey;
   stockCount?: number;
-  activeView?: 'ledger' | 'cockpit' | 'universe';
-  onChangeView?: (view: 'ledger' | 'cockpit' | 'universe') => void;
+  activeView?: 'ledger' | 'cockpit' | 'universe' | 'corporate_actions';
+  onChangeView?: (view: 'ledger' | 'cockpit' | 'universe' | 'corporate_actions') => void;
   holdingsCount?: number;
+  corporateActionAlertCount?: number;
+  hasPortfolioOrMomentumActionAlert?: boolean;
   portfolioSwitcher?: React.ReactNode;
   onOpenPortfolio?: () => void;
   onOpenRebalance: () => void;
@@ -76,6 +79,8 @@ export const Header: React.FC<HeaderProps> = ({
   isUniverseLoading = false,
   isPortfolioLoading = false,
   winnerCount,
+  corporateActionAlertCount = 0,
+  hasPortfolioOrMomentumActionAlert = false,
 }) => {
   const [isToolsOpen, setIsToolsOpen] = useState(false);
   const [syncStatus, setSyncStatus] = useState<NightlySyncStatus>(DEFAULT_SYNC_STATUS);
@@ -262,6 +267,43 @@ export const Header: React.FC<HeaderProps> = ({
                 ) : (
                   winnerCount
                 )}
+              </span>
+            </button>
+
+            <button
+              id="nav-corporate-actions"
+              onClick={() => onChangeView('corporate_actions')}
+              className={`flex-1 min-w-0 lg:flex-initial flex items-center justify-center gap-1 sm:gap-2 px-1.5 sm:px-3.5 py-1.5 sm:py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                activeView === 'corporate_actions'
+                  ? 'bg-amber-50 text-amber-950 shadow-sm ring-1 ring-amber-300'
+                  : hasPortfolioOrMomentumActionAlert
+                  ? 'text-amber-900 bg-amber-50/70 hover:bg-amber-100/70'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-white/50'
+              }`}
+              title="View upcoming splits, bonuses, mergers & demergers"
+            >
+              <CalendarClock
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  activeView === 'corporate_actions' || hasPortfolioOrMomentumActionAlert
+                    ? 'text-amber-600'
+                    : 'text-slate-500'
+                }`}
+              />
+              <div className="flex flex-col items-start leading-[1.15] min-w-0 text-left">
+                <span className="text-[10px] font-bold sm:hidden tracking-tight">Corp</span>
+                <span className="text-[10px] font-bold sm:hidden tracking-tight">Actions</span>
+                <span className="hidden sm:inline text-xs font-bold">Corp Actions</span>
+              </div>
+              <span
+                className={`px-1.5 py-0.2 rounded-full text-[9px] sm:text-[10px] font-mono font-bold shrink-0 inline-flex items-center justify-center min-w-[20px] ${
+                  hasPortfolioOrMomentumActionAlert
+                    ? 'bg-amber-500 text-white'
+                    : activeView === 'corporate_actions'
+                    ? 'bg-amber-200 text-amber-950'
+                    : 'bg-slate-200 text-slate-700'
+                }`}
+              >
+                {corporateActionAlertCount}
               </span>
             </button>
           </nav>

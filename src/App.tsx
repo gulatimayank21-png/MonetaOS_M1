@@ -1,11 +1,25 @@
 import React, { useState, useMemo, useCallback, useEffect } from 'react';
 import { Loader2, Database } from 'lucide-react';
 import { INITIAL_NIFTY500_STOCKS, getStocksForIndex } from './data/nifty500Data';
-import { StockRecord, FilterSettings, NSEIndexKey, DataFetchInfo, ComputedStockMetric, BacktestConfig, SavedStrategy } from './types';
-import { calculateUniverseMetrics } from './utils/quantEngine';
+import {
+  StockRecord,
+  FilterSettings,
+  NSEIndexKey,
+  DataFetchInfo,
+  ComputedStockMetric,
+  BacktestConfig,
+  SavedStrategy,
+  CorporateActionAlertItem,
+} from './types';
+import { calculateUniverseMetrics, evaluateUniverseMomentum } from './utils/quantEngine';
 import { useHistoricalDataSync } from './hooks/useHistoricalDataSync';
 import { formatTradeDateFriendly, getISTTimeInfo, getSyncScheduleDetails } from './utils/syncScheduleUtils';
 import { applyStrategyToPortfolio } from './utils/portfolioStrategyManager';
+import {
+  buildUpcomingCorporateActionMap,
+  fetchCorporateActionAlertsFeed,
+  mergeCorporateActionAlerts,
+} from './utils/corporateActionsFeed';
 
 import { Header } from './components/Header';
 import { DataFreshnessBar } from './components/DataFreshnessBar';
@@ -27,6 +41,7 @@ import { DatabaseUploadModal } from './components/DatabaseUploadModal';
 import { SavedStrategiesListModal } from './components/SavedStrategiesListModal';
 import { PortfolioLedgerView } from './components/PortfolioLedgerView';
 import { StrategyCockpitView } from './components/StrategyCockpitView';
+import { CorporateActionsView } from './components/CorporateActionsView';
 import { PortfolioSwitcher } from './components/portfolio/PortfolioSwitcher';
 import { useMultiPortfolio } from './hooks/useMultiPortfolio';
 import {
@@ -64,10 +79,35 @@ export default function App() {
     };
   });
 
-  // Filter raw stocks to the active index
+  // Active Nifty 500 set (from daily-synced official NSE ind_nifty500list.csv / SQLite)
+  const activeNifty500Set = useMemo(() => {
+    const set = new Set<string>();
+    if (dbSync.nifty500Constituents && dbSync.nifty500Constituents.length >= 400) {
+      for (const c of dbSync.nifty500Constituents) {
+        if (c.symbol) set.add(c.symbol.toUpperCase().replace(/\.NS$/i, ''));
+      }
+      return set;
+    }
+    for (const s of allStocks) {
+      set.add(s.ticker.toUpperCase().replace(/\.NS$/i, ''));
+    }
+    return set;
+  }, [dbSync.nifty500Constituents, allStocks]);
+
+  // Filter raw stocks to the active index (strictly 500 current constituents for nifty500 when synced)
   const rawStocks = useMemo(() => {
-    return getStocksForIndex(allStocks, selectedIndex);
-  }, [allStocks, selectedIndex]);
+    const byIndex = getStocksForIndex(allStocks, selectedIndex);
+    if (
+      selectedIndex === 'nifty500' &&
+      dbSync.nifty500Constituents &&
+      dbSync.nifty500Constituents.length >= 400
+    ) {
+      return byIndex.filter((s) =>
+        activeNifty500Set.has(s.ticker.toUpperCase().replace(/\.NS$/i, ''))
+      );
+    }
+    return byIndex;
+  }, [allStocks, selectedIndex, dbSync.nifty500Constituents, activeNifty500Set]);
 
   // Strategy and Filter Parameters
   const [filters, setFilters] = useState<FilterSettings>({
@@ -103,8 +143,11 @@ export default function App() {
   const [appliedMetricsRef, setAppliedMetricsRef] = useState<ComputedStockMetric[] | null>(null);
   const [refreshNotification, setRefreshNotification] = useState<string | null>(null);
 
-  // Global Navigation Views: View 1 (ledger), View 2 (cockpit), Discovery Universe (universe)
-  const [activeView, setActiveView] = useState<'ledger' | 'cockpit' | 'universe'>('ledger');
+  // Global Navigation Views: View 1 (ledger), View 2 (cockpit), Discovery Universe (universe), Corporate Actions (corporate_actions)
+  const [activeView, setActiveView] = useState<'ledger' | 'cockpit' | 'universe' | 'corporate_actions'>('ledger');
+  const [remoteCorporateAlerts, setRemoteCorporateAlerts] = useState<CorporateActionAlertItem[]>([]);
+  const [corporateAlertsUpdatedAt, setCorporateAlertsUpdatedAt] = useState<string | null>(null);
+  const [isLoadingCorporateAlerts, setIsLoadingCorporateAlerts] = useState<boolean>(false);
 
   // Cloud Firestore Multi-Portfolio Store & State
   const {
@@ -158,8 +201,13 @@ export default function App() {
         }
       }
 
-      setAllStocks((prev) =>
-        prev.map((stock) => {
+      setAllStocks((prev) => {
+        const existingMap = new Map<string, StockRecord>();
+        for (const stock of prev) {
+          existingMap.set(stock.ticker.toUpperCase(), stock);
+        }
+
+        const updatedPrev = prev.map((stock) => {
           const key = stock.ticker.toUpperCase();
           const computed = metricsMap.get(key);
           if (computed) {
@@ -182,8 +230,39 @@ export default function App() {
             };
           }
           return stock;
-        })
-      );
+        });
+
+        // Add any newly inducted Nifty 500 constituents synced from ind_nifty500list.csv
+        if (dbSync.nifty500Constituents && dbSync.nifty500Constituents.length >= 400) {
+          for (const c of dbSync.nifty500Constituents) {
+            const sym = (c.symbol || '').toUpperCase().replace(/\.NS$/i, '');
+            if (!sym || existingMap.has(sym)) continue;
+            const computed = metricsMap.get(sym);
+            if (!computed || computed.lastClose <= 0) continue;
+            updatedPrev.push({
+              id: sym.toLowerCase(),
+              symbol: `${sym}.NS`,
+              ticker: sym,
+              name: c.companyName || `${sym} Ltd.`,
+              sector: c.industry || 'Diversified',
+              category: 'Small Cap',
+              isin: c.isin,
+              lastClose: computed.lastClose,
+              cmp: computed.lastClose,
+              cmpChangePct: 0,
+              high52w: computed.high52w || computed.lastClose,
+              low52w: computed.low52w || computed.lastClose,
+              return1M: computed.return1M,
+              return3M: computed.return3M,
+              return1Y: computed.return1Y,
+              previousReturn1M: computed.previousReturn1M,
+              previousReturn3M: computed.previousReturn3M,
+            });
+          }
+        }
+
+        return updatedPrev;
+      });
 
       const ist = getISTTimeInfo();
       setDataFetchInfo((prev) => ({
@@ -206,7 +285,28 @@ export default function App() {
         isPreSyncWindow: ist.isBeforeDailySync,
       }));
     }
-  }, [dbSync.latestComputedMetrics, dbSync.dbStats]);
+  }, [dbSync.latestComputedMetrics, dbSync.dbStats, dbSync.nifty500Constituents]);
+
+  const refreshCorporateAlertsFeed = useCallback(async () => {
+    setIsLoadingCorporateAlerts(true);
+    try {
+      const feed = await fetchCorporateActionAlertsFeed(activeNifty500Set);
+      if (feed.alerts.length > 0) {
+        setRemoteCorporateAlerts(feed.alerts);
+      }
+      if (feed.updatedAt) {
+        setCorporateAlertsUpdatedAt(feed.updatedAt);
+      }
+    } catch (e) {
+      console.warn('Corporate alerts feed refresh warning:', e);
+    } finally {
+      setIsLoadingCorporateAlerts(false);
+    }
+  }, [activeNifty500Set]);
+
+  useEffect(() => {
+    refreshCorporateAlertsFeed();
+  }, [refreshCorporateAlertsFeed]);
 
   // Initial Automated Load: Fetch sync status metadata (all stock prices remain strictly anchored to EOD Last Close)
   useEffect(() => {
@@ -322,6 +422,63 @@ export default function App() {
 
     return list;
   }, [processedStocks, filters]);
+
+  const corporateAlerts = useMemo(() => {
+    return mergeCorporateActionAlerts(
+      [dbSync.corporateAlerts || [], remoteCorporateAlerts],
+      undefined,
+      activeNifty500Set
+    );
+  }, [dbSync.corporateAlerts, remoteCorporateAlerts, activeNifty500Set]);
+
+  const upcomingCorporateActionsMap = useMemo(() => {
+    return buildUpcomingCorporateActionMap(corporateAlerts);
+  }, [corporateAlerts]);
+
+  const filteredMomentumTickers = useMemo(() => {
+    const set = new Set<string>();
+    for (const s of filteredAndSortedStocks) {
+      set.add(s.ticker.toUpperCase().replace(/\.NS$/i, ''));
+    }
+    return set;
+  }, [filteredAndSortedStocks]);
+
+  const qualifiedRankMap = useMemo(() => {
+    const evalRes = evaluateUniverseMomentum(allStocks, filters);
+    const map = new Map<string, number>();
+    evalRes.rankedStocks.forEach((s, idx) => {
+      map.set(s.ticker.toUpperCase().replace(/\.NS$/i, ''), idx + 1);
+    });
+    return map;
+  }, [allStocks, filters]);
+
+  const { corporateActionAlertCount, hasPortfolioOrMomentumActionAlert } = useMemo(() => {
+    let relevantCount = 0;
+    let portfolioOrMomentumHit = false;
+    const heldSet = new Set(
+      ledger.holdings
+        .filter((h) => h.quantity > 0)
+        .map((h) => h.ticker.toUpperCase().replace(/\.NS$/i, ''))
+    );
+
+    for (const a of corporateAlerts) {
+      if (a.timingStatus !== 'UPCOMING' && a.timingStatus !== 'TODAY') continue;
+      const sym = a.symbol.toUpperCase();
+      const inPortfolio = heldSet.has(sym);
+      const inMomentum = filteredMomentumTickers.has(sym);
+      const inN500 = Boolean(a.isNifty500 || activeNifty500Set.has(sym));
+      if (inPortfolio || inMomentum) {
+        portfolioOrMomentumHit = true;
+      }
+      if (inPortfolio || inMomentum || inN500) {
+        relevantCount++;
+      }
+    }
+    return {
+      corporateActionAlertCount: relevantCount,
+      hasPortfolioOrMomentumActionAlert: portfolioOrMomentumHit,
+    };
+  }, [corporateAlerts, ledger.holdings, filteredMomentumTickers, activeNifty500Set]);
 
   // Pull fresh official constituents directly from official NSE India archive CSVs
   const handleFetchNSELive = useCallback(async (indexKey: NSEIndexKey) => {
@@ -593,6 +750,8 @@ export default function App() {
         isUniverseLoading={isEodSyncing}
         isPortfolioLoading={isPortfolioLoading}
         winnerCount={overlappingWinners.length}
+        corporateActionAlertCount={corporateActionAlertCount}
+        hasPortfolioOrMomentumActionAlert={hasPortfolioOrMomentumActionAlert}
       />
 
       {/* Main Container */}
@@ -673,6 +832,8 @@ export default function App() {
                 universeStocks={allStocks}
                 universeFilters={filters}
                 onNavigateToCockpit={() => setActiveView('cockpit')}
+                corporateActionsMap={upcomingCorporateActionsMap}
+                onNavigateToCorporateActions={() => setActiveView('corporate_actions')}
               />
             )}
 
@@ -688,6 +849,8 @@ export default function App() {
                 eodTradeDate={dataFetchInfo.dbTradeDate}
                 isEodDataReady={dbSync.status === 'ready' && Boolean(dbSync.latestComputedMetrics?.length)}
                 eodMacroSnapshot={dbSync.eodMacroSnapshot}
+                corporateActionsMap={upcomingCorporateActionsMap}
+                onNavigateToCorporateActions={() => setActiveView('corporate_actions')}
               />
             )}
 
@@ -747,8 +910,25 @@ export default function App() {
                   cutoffRank={cutoffRank}
                   onSelectStock={(stock) => setSelectedStock(stock)}
                   maxDistance52WHigh={filters.maxDistance52WHighPct}
+                  corporateActionsMap={upcomingCorporateActionsMap}
+                  onNavigateToCorporateActions={() => setActiveView('corporate_actions')}
                 />
               </>
+            )}
+
+            {/* VIEW 4: Corporate Actions Radar */}
+            {activeView === 'corporate_actions' && (
+              <CorporateActionsView
+                alerts={corporateAlerts}
+                lastUpdatedAt={corporateAlertsUpdatedAt}
+                isLoading={isLoadingCorporateAlerts}
+                onRefresh={refreshCorporateAlertsFeed}
+                ledger={ledger}
+                filteredMomentumTickers={filteredMomentumTickers}
+                qualifiedRankMap={qualifiedRankMap}
+                universeStocks={allStocks}
+                onNavigateToView={(view) => setActiveView(view)}
+              />
             )}
           </div>
         </div>

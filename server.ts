@@ -1,4 +1,5 @@
 import express from 'express';
+import fs from 'fs';
 import path from 'path';
 import { Readable } from 'stream';
 import { createServer as createViteServer } from 'vite';
@@ -328,6 +329,32 @@ app.get('/api/database/proxy-delta', async (req, res) => {
       res.status(502).json({ error: err.message || 'Failed to proxy delta feed' });
     }
   }
+});
+
+// API: Corporate Action Alerts (remote GitHub Pages feed with local public/corporate_alerts.json fallback)
+app.get('/api/corporate-actions', async (_req, res) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  const remoteUrl = `https://gulatimayank21-png.github.io/MonetaOS_M1/corporate_alerts.json?t=${Date.now()}`;
+  try {
+    const remoteRes = await fetch(remoteUrl, {
+      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) MonetaOS/1.0', Accept: 'application/json' },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (remoteRes.ok) {
+      const json = await remoteRes.json();
+      return res.json(json);
+    }
+  } catch (_) {}
+
+  try {
+    const localPath = path.join(process.cwd(), 'public', 'corporate_alerts.json');
+    if (fs.existsSync(localPath)) {
+      const raw = fs.readFileSync(localPath, 'utf-8');
+      return res.json(JSON.parse(raw));
+    }
+  } catch (_) {}
+
+  return res.json({ updated_at: null, alerts_count: 0, alerts: [] });
 });
 
 app.post('/api/database/upload-historical-db', async (req, res) => {

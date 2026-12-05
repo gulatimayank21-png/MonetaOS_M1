@@ -73,6 +73,28 @@ export interface ComputedStockMetric {
   latestTradeDate?: string;
 }
 
+export interface CorporateActionAlertItem {
+  symbol: string;
+  series?: string;
+  subject: string;
+  actionType: 'SPLIT' | 'BONUS' | 'DEMERGER' | 'MERGER' | 'OTHER';
+  exDate?: string;
+  exDateIso?: string | null;
+  recordDate?: string;
+  caBroadcastDate?: string;
+  isMacroInstrument?: boolean;
+  isNifty500?: boolean;
+  daysUntilEx?: number | null;
+  timingStatus?: 'TODAY' | 'UPCOMING' | 'RECENT' | 'UNKNOWN';
+}
+
+export interface Nifty500ConstituentMeta {
+  symbol: string;
+  companyName?: string;
+  industry?: string;
+  isin?: string;
+}
+
 export interface EodMacroSnapshot {
   eodTradeDate: string;
   nifty500: {
@@ -90,6 +112,7 @@ export interface EodMacroSnapshot {
     pctAbove200Dma?: number;
     aboveCount: number;
     totalCount: number;
+    universeSource?: 'nifty500_active' | 'index_universe_history' | 'baseline_nifty500';
   };
   goldBeesClose?: number;
   liquidBeesClose?: number;

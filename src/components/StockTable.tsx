@@ -1,6 +1,8 @@
-import React, { useState } from 'react';
-import { Copy, Check, ChevronRight, AlertTriangle, Sparkles, ExternalLink, HelpCircle, Info } from 'lucide-react';
-import { StockRecord, SectorTailwindInfo } from '../types';
+import React, { useState, useMemo } from 'react';
+import { Copy, Check, ChevronRight, AlertTriangle, Sparkles, ExternalLink, HelpCircle, Info, CalendarClock } from 'lucide-react';
+import { CorporateActionAlertItem, StockRecord, SectorTailwindInfo } from '../types';
+import { CorporateActionBadge } from './CorporateActionBadge';
+import { formatCorporateActionExLabel } from '../utils/corporateActionsFeed';
 
 interface StockTableProps {
   stocks: StockRecord[];
@@ -8,6 +10,8 @@ interface StockTableProps {
   cutoffRank: number;
   onSelectStock: (stock: StockRecord) => void;
   maxDistance52WHigh: number;
+  corporateActionsMap?: Map<string, CorporateActionAlertItem[]>;
+  onNavigateToCorporateActions?: () => void;
 }
 
 export const StockTable: React.FC<StockTableProps> = ({
@@ -16,6 +20,8 @@ export const StockTable: React.FC<StockTableProps> = ({
   cutoffRank,
   onSelectStock,
   maxDistance52WHigh,
+  corporateActionsMap,
+  onNavigateToCorporateActions,
 }) => {
   const [copiedSymbol, setCopiedSymbol] = useState<string | null>(null);
   const [currentPage, setCurrentPage] = useState<number>(1);
@@ -26,6 +32,19 @@ export const StockTable: React.FC<StockTableProps> = ({
   const validCurrentPage = Math.min(currentPage, totalPages);
   const startIndex = (validCurrentPage - 1) * pageSize;
   const paginatedStocks = stocks.slice(startIndex, startIndex + pageSize);
+
+  const affectedStocksInFilter = useMemo(() => {
+    if (!corporateActionsMap || corporateActionsMap.size === 0) return [];
+    const items: Array<{ ticker: string; alert: CorporateActionAlertItem }> = [];
+    for (const s of stocks) {
+      const key = s.ticker.toUpperCase().replace(/\.NS$/i, '');
+      const list = corporateActionsMap.get(key);
+      if (list && list.length > 0) {
+        items.push({ ticker: key, alert: list[0] });
+      }
+    }
+    return items;
+  }, [stocks, corporateActionsMap]);
 
   const copyToClipboard = (text: string, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -100,6 +119,37 @@ export const StockTable: React.FC<StockTableProps> = ({
         </div>
       </div>
 
+      {affectedStocksInFilter.length > 0 && (
+        <div className="px-4 py-2.5 bg-amber-50/90 border-b border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-amber-950">
+          <div className="flex items-center gap-2 flex-wrap">
+            <CalendarClock className="w-4 h-4 text-amber-700 shrink-0" />
+            <span className="font-bold">
+              Upcoming Corporate Actions in Filtered Universe ({affectedStocksInFilter.length}):
+            </span>
+            {affectedStocksInFilter.slice(0, 5).map(({ ticker, alert }, idx) => (
+              <span key={ticker} className="font-mono text-[11px] font-semibold">
+                {idx > 0 ? '• ' : ''}
+                {ticker} ({alert.actionType} {formatCorporateActionExLabel(alert)})
+              </span>
+            ))}
+            {affectedStocksInFilter.length > 5 && (
+              <span className="text-[11px] font-mono text-amber-800">
+                +{affectedStocksInFilter.length - 5} more
+              </span>
+            )}
+          </div>
+          {onNavigateToCorporateActions && (
+            <button
+              type="button"
+              onClick={onNavigateToCorporateActions}
+              className="text-[11px] font-bold text-amber-900 hover:text-amber-950 underline shrink-0 self-start sm:self-auto cursor-pointer"
+            >
+              Open Corp Actions →
+            </button>
+          )}
+        </div>
+      )}
+
       <div className="overflow-x-auto">
         <table className="w-full text-left text-xs border-collapse">
           <thead>
@@ -157,20 +207,28 @@ export const StockTable: React.FC<StockTableProps> = ({
                 const dist52W = stock.pctFrom52WHigh || 0;
                 const isWithin52W = Math.abs(dist52W) <= maxDistance52WHigh;
                 const baseClose = stock.lastClose || stock.cmp;
+                const tickerActions = corporateActionsMap?.get(
+                  stock.ticker.toUpperCase().replace(/\.NS$/i, '')
+                );
+                const hasUpcomingAction = Boolean(tickerActions && tickerActions.length > 0);
 
                 return (
                   <tr
                     key={stock.id}
                     onClick={() => onSelectStock(stock)}
                     className={`hover:bg-slate-50/80 cursor-pointer transition-colors group ${
-                      stock.isOverlappingWinner ? 'bg-emerald-50/20' : ''
+                      hasUpcomingAction
+                        ? 'bg-amber-50/50 border-l-4 border-l-amber-500'
+                        : stock.isOverlappingWinner
+                        ? 'bg-emerald-50/20'
+                        : ''
                     } ${stock.rebalanceStatus === 'slipped_exit' ? 'bg-rose-50/20' : ''}`}
                   >
                     {/* Stock Symbol & Name */}
                     <td className="py-3 px-3">
                       <div className="flex items-center gap-2">
                         <div>
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex items-center gap-1.5 flex-wrap">
                             <span className="font-bold text-slate-900 text-xs">
                               {stock.ticker}
                             </span>
@@ -185,6 +243,7 @@ export const StockTable: React.FC<StockTableProps> = ({
                                 <Copy className="w-3 h-3" />
                               )}
                             </button>
+                            <CorporateActionBadge alerts={tickerActions} compact />
                           </div>
                           <div className="text-[11px] text-slate-500 truncate max-w-[160px]">
                             {stock.name}

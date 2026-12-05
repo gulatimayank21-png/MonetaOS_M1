@@ -194,13 +194,20 @@ To eliminate cash drag during macro circuit breaker lockouts (100% Cash) or open
   ```
 - **Direct Macro Binding**: NIFTY 50, NIFTY 500, INDIA VIX, GOLDBEES, and LIQUIDBEES historical series are queried directly from `macro_daily`, replacing synthetic index estimation with real exchange data.
 - **Daily EOD Delta Synchronization**: Ingests delta feeds containing both individual stock candles and daily `macro_data` points with atomic upserts into SQLite.
+- **Official Nifty 500 Constituent Sync & Yahoo Ex-Date Auto-Heal (`scripts/sync_bhavcopy.py`, `deltaSyncService.ts`, `breadthUniverse.ts`)**:
+  - `scripts/sync_bhavcopy.py` pulls NSE's `ind_nifty500list.csv` daily (retaining `public/nifty500_constituents.json` on transient NSE blocks) and publishes `nifty500_constituents` in `latest_deltas.json`, stored in SQLite's `nifty500_active_constituents` table.
+  - `dbWorker.ts` (`computeLatestMetricsFromDb`) and `macroIndicators.ts` (`buildMacroDailyTimeline`) resolve Market Breadth strictly across active Nifty 500 constituents (priority: `nifty500_active_constituents` → point-in-time `index_universe_history` → `INITIAL_NIFTY500_STOCKS`), excluding rotated-out historical stocks from the denominator so breadth accurately reflects the 500-stock index.
+  - `scripts/sync_bhavcopy.py` also classifies NSE `corporate_alerts.json` (`SPLIT`, `BONUS`, `DEMERGER`, `MERGER`) with ISO `ex_date_iso` and, 1+ days after an `ex_date` (or upon new Nifty 500 constituent addition), fetches split-/bonus-adjusted 5-year OHLCV history from Yahoo Finance into `refresh_symbols`. `deltaSyncService.ts` atomically replaces historical candles up to `maxYahooDate` while preserving any newer post-ex-date Bhavcopy candle and persists alerts in `corporate_action_alerts`.
 
 ---
 
 ## 4. UI Architecture & Components
 
 - **Unified Cross-Tab Data Loader Overlay (`App.tsx` & `Header.tsx`)**: Across all three primary views (**Portfolio Ledger**, **Strategy Cockpit**, and **Momentum Universe**), while SQLite WASM warmup, database download, delta synchronization (`isSyncingDeltas`), EOD metric hydration (`appliedMetricsRef !== latestComputedMetrics`), or cloud portfolio loading (`isPortfolioLoading`) is in progress—both on initial load/refresh and during manual Sync/Recompute—the main workspace renders a frosted-glass loader overlay (`#app-data-loader-overlay`) with phase-specific progress messaging and replaces stale `Header` holdings/winner count badges with loading spinners, preventing premature displays of stale holdings, rebalance orders, or stock rankings before finalized EOD and cloud data arrive.
-- **`StockTable.tsx`**: High-density interactive universe view anchored strictly to finalized EOD `Last Close (₹)` with multi-timeframe sorting, visual momentum badges, 52W proximity indicators, and Sector Tailwind tags.
+- **`StockTable.tsx`**: High-density interactive universe view anchored strictly to finalized EOD `Last Close (₹)` with multi-timeframe sorting, visual momentum badges, 52W proximity indicators, Sector Tailwind tags, and upcoming corporate action highlights (`CorporateActionBadge` + alert strip).
+- **`CorporateActionsView.tsx` & Cross-Tab Corporate Action Highlighting**:
+  - Dedicated 4th navigation tab (`Corp Actions` in `Header.tsx` with live badge count and amber alert state when held or filtered momentum stocks have upcoming actions) presenting upcoming and recently adjusted Splits, Bonuses, Mergers, and Demergers filterable by scope (`N500 & Portfolio`, `My Portfolio`, `Momentum Universe`, `Nifty 500`, `All NSE`), timing, and action type.
+  - Inline amber row highlights and `CorporateActionBadge` pills across **Portfolio Ledger** (`PortfolioLedgerView.tsx`), **Strategy Cockpit** (`StrategyCockpitView.tsx` Qualified Universe cards & `RebalanceStagingGrid.tsx` pending orders), and **Momentum Universe** (`StockTable.tsx`).
 - **`QuantFilters.tsx`**: Filter controls for percentile thresholds, absolute counts, 52W high proximity tolerance, and sector isolation.
 - **`MetricCards.tsx`**: Top-level quant statistics summarizing overlapping count, average returns across timeframes, and dominant sector tailwind.
 - **`BacktestSimulatorModal.tsx`**: Multi-year historical simulation engine calculating CAGR, Sharpe ratio, Max Drawdown, monthly returns heatmap, live Web Worker simulation execution, and trade transaction logs with clean real-data controls, as well as direct Save Strategy and Apply to Portfolio actions.
@@ -344,7 +351,7 @@ Moneta OS is architected specifically for retail and family-office quantitative 
    - **Real-Time Macro Telemetry HUD**: Live market regime monitoring using `useMacroCircuitBreakers`:
      - **Benchmark Trend**: Nifty 500 Level vs 200 SMA (DMA) (`N500 < 200 SMA`).
      - **Fear Gauge**: India VIX vs Gate (`VIX > 30`).
-     - **Market Breadth Health**: Percentage of constituents in the entire 500-stock universe trading above their 50-day EMA (`Exit < 40%`, `Re-entry confirmation >= 40%`). Evaluated across the full 500-stock universe (never on a filtered subset) with minimum universe checks ($N \ge 100$).
+     - **Market Breadth Health**: Percentage of constituents in the active 500-stock Nifty 500 universe (`nifty500_active_constituents` → `index_universe_history` → baseline) trading above their 50-day EMA (`Exit < 40%`, `Re-entry confirmation >= 40%`), excluding rotated-out historical symbols from `daily_ohlcv` so breadth is evaluated strictly on the Nifty 500 index with minimum universe checks ($N \ge 100$).
    - **Strategy Architecture Matrix & Context-Aware Rebalancing Engine**:
      - Visualizes the 4 immutable pillars:
        1. Universe & Trend Invariance (Nifty 500, 1M ∩ 3M ∩ 1Y Super-Trend, 52W Proximity $\le 15\%$).
@@ -411,7 +418,7 @@ MonetaOS enforces institutional-grade test automation before any build, publish,
 
 2. **Pre-Publish Automated Pipeline**:
    - Configured in `package.json` under `"build"`: `npm run test && vite build && esbuild ...`.
-   - At publish / build time, the entire test suite across all 8 test modules is automatically executed. If any test fails, the build immediately aborts, preventing deployment regressions.
+   - At publish / build time, the entire test suite across all 9 test modules (including `nifty500BreadthAndCorpActions.test.ts` verifying active N500 breadth filtering, Yahoo post-ex-date candle replacement, and corporate action classification) is automatically executed. If any test fails, the build immediately aborts, preventing deployment regressions.
 
 ---
 
