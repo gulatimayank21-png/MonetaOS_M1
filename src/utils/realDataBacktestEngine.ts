@@ -14,6 +14,7 @@ import {
   GOLD_HISTORICAL_RETURNS,
 } from './backtestEngine';
 import { buildMacroDailyTimeline, isMacroCircuitBreakerActive } from './macroIndicators';
+import { diffCalendarDays } from './candleMetrics';
 
 /**
  * Calculates Extended Internal Rate of Return (XIRR) using Newton-Raphson method
@@ -462,6 +463,15 @@ export function executeRealDataBacktest(
     const c21 = candles[idx21].close;
 
     if (c252 <= 0 || c63 <= 0 || c21 <= 0) return null;
+
+    // Continuity guard: reject symbols whose candle-index lookbacks span a multi-month/year data gap
+    // (e.g. a stock excluded from index in 2024 and re-inducted in 2026 without intermediate candles)
+    const span1YDays = diffCalendarDays(candles[idx252].date, currentDate);
+    const span3MDays = diffCalendarDays(candles[idx63].date, currentDate);
+    const span1MDays = diffCalendarDays(candles[idx21].date, currentDate);
+    if (span1YDays > 430 || span3MDays > 130 || span1MDays > 50) {
+      return null;
+    }
 
     const r1Y = (cNow - c252) / c252;
     const r3M = (cNow - c63) / c63;

@@ -55,6 +55,8 @@ export interface StockRecord {
   isin?: string; // Standard unique security identifier (e.g. "INE758T01015")
   corporateActionNote?: string; // e.g. "Renamed from ZOMATO", "Split adjusted 10:1"
   crossSourceVerified?: boolean; // Verified against secondary quote source
+  hasIncompleteHistory?: boolean; // True when price series has multi-month/year gaps or insufficient 1Y history
+  historyGapReason?: string;
 }
 
 export interface ComputedStockMetric {
@@ -71,6 +73,8 @@ export interface ComputedStockMetric {
   previousReturn1M?: number;
   previousReturn3M?: number;
   latestTradeDate?: string;
+  hasIncompleteHistory?: boolean;
+  historyGapReason?: string;
 }
 
 export interface CorporateActionAlertItem {

@@ -40,6 +40,11 @@ import {
   readCorporateAlertsFromDb,
   resolveActiveNifty500UniverseFromDb,
 } from '../utils/breadthUniverse';
+import {
+  computeUniverseCandleMetrics,
+  DailyCandlePoint,
+  diffCalendarDays,
+} from '../utils/candleMetrics';
 
 export const DEFAULT_DB_URL = DB_DOWNLOAD_URL;
 export const DB_VERSION_TAG = APP_DB_VERSION;
@@ -556,19 +561,20 @@ function computeLatestMetricsFromDb(db: Database): {
   const res = db.exec(sql);
 
   if (!res || res.length === 0 || !res[0].values) {
-    return { metrics: [], maxDate: '', totalComputed: 0 };
+    return { metrics: [], maxDate: '', totalComputed: 0, corporateAlerts: [], nifty500Constituents: [] };
   }
 
   const values = res[0].values;
-  const symbolMap = new Map<string, Array<{ date: string; high: number; low: number; close: number }>>();
+  const symbolMap = new Map<string, DailyCandlePoint[]>();
 
   for (let i = 0; i < values.length; i++) {
     const row = values[i];
-    const sym = String(row[0]).toUpperCase();
+    const sym = String(row[0]).trim().toUpperCase().replace(/\.NS$/i, '');
     const dt = String(row[1]);
-    const h = Number(row[3]) || Number(row[5]);
-    const l = Number(row[4]) || Number(row[5]);
     const c = Number(row[5]);
+    if (!sym || !dt || !Number.isFinite(c) || c <= 0) continue;
+    const h = Number(row[3]) || c;
+    const l = Number(row[4]) || c;
 
     let list = symbolMap.get(sym);
     if (!list) {
@@ -579,7 +585,6 @@ function computeLatestMetricsFromDb(db: Database): {
   }
 
   let globalMaxDate = '';
-  const metrics: ComputedStockMetric[] = [];
   const ema50Multiplier = 2 / (50 + 1);
   const symbolLatestBreadth: Array<{
     cleanSymbol: string;
@@ -599,75 +604,43 @@ function computeLatestMetricsFromDb(db: Database): {
       globalMaxDate = last.date;
     }
 
-    const lastClose = Number(last.close.toFixed(2));
-    const cmp = lastClose;
-
-    // 50-day EMA, 50-day SMA, and 200-day SMA across chronological candles for EOD Market Breadth
-    let runningEma50 = candles[0].close;
-    let sum50 = candles[0].close;
-    let sum200 = candles[0].close;
-    for (let idx = 1; idx < len; idx++) {
+    // 50-day EMA, 50-day SMA, and 200-day SMA across contiguous recent candles for EOD Market Breadth
+    // Reset moving averages if a multi-month (>120d) data gap occurs (e.g. discontinued & re-inducted ticker)
+    let contiguousStart = 0;
+    for (let idx = len - 1; idx > 0; idx--) {
+      if (diffCalendarDays(candles[idx - 1].date, candles[idx].date) > 120) {
+        contiguousStart = idx;
+        break;
+      }
+    }
+    const segLen = len - contiguousStart;
+    let runningEma50 = candles[contiguousStart].close;
+    let sum50 = candles[contiguousStart].close;
+    let sum200 = candles[contiguousStart].close;
+    for (let idx = contiguousStart + 1; idx < len; idx++) {
       const c = candles[idx].close;
+      const pos = idx - contiguousStart;
       runningEma50 = (c - runningEma50) * ema50Multiplier + runningEma50;
       sum50 += c;
-      if (idx >= 50) sum50 -= candles[idx - 50].close;
+      if (pos >= 50) sum50 -= candles[idx - 50].close;
       sum200 += c;
-      if (idx >= 200) sum200 -= candles[idx - 200].close;
+      if (pos >= 200) sum200 -= candles[idx - 200].close;
     }
-    const dma50 = sum50 / Math.min(50, len);
-    const dma200 = sum200 / Math.min(200, len);
+    const dma50 = sum50 / Math.min(50, segLen);
+    const dma200 = sum200 / Math.min(200, segLen);
     symbolLatestBreadth.push({
-      cleanSymbol: sym.replace(/\.NS$/i, ''),
+      cleanSymbol: sym,
       lastDate: last.date,
       close: last.close,
       ema50: runningEma50,
       dma50,
       dma200,
-      len,
-    });
-
-    // Last ~252 candles for 52W High / Low
-    const lookback52W = candles.slice(Math.max(0, len - 252));
-    let high52w = lastClose;
-    let low52w = lastClose;
-    for (let k = 0; k < lookback52W.length; k++) {
-      if (lookback52W[k].high > high52w) high52w = lookback52W[k].high;
-      if (lookback52W[k].low < low52w) low52w = lookback52W[k].low;
-    }
-    high52w = Number(high52w.toFixed(2));
-    low52w = Number(low52w.toFixed(2));
-
-    const c1M = candles[Math.max(0, len - 22)]?.close || lastClose;
-    const c3M = candles[Math.max(0, len - 64)]?.close || lastClose;
-    const c1Y = candles[Math.max(0, len - 253)]?.close || lastClose;
-
-    const return1M = Number((((lastClose - c1M) / c1M) * 100).toFixed(1));
-    const return3M = Number((((lastClose - c3M) / c3M) * 100).toFixed(1));
-    const return1Y = Number((((lastClose - c1Y) / c1Y) * 100).toFixed(1));
-
-    // Previous periods for rebalance status
-    const prevC1M = candles[Math.max(0, len - 43)]?.close || c1M;
-    const previousReturn1M = Number((((c1M - prevC1M) / prevC1M) * 100).toFixed(1));
-
-    const prevC3M = candles[Math.max(0, len - 127)]?.close || c3M;
-    const previousReturn3M = Number((((c3M - prevC3M) / prevC3M) * 100).toFixed(1));
-
-    metrics.push({
-      symbol: sym.endsWith('.NS') ? sym : `${sym}.NS`,
-      ticker: sym.replace(/\.NS$/, ''),
-      lastClose,
-      cmp,
-      cmpChangePct: 0,
-      high52w,
-      low52w,
-      return1M,
-      return3M,
-      return1Y,
-      previousReturn1M,
-      previousReturn3M,
-      latestTradeDate: last.date,
+      len: segLen,
     });
   }
+
+  // Compute calendar-anchored 1M/3M/1Y returns and 52W High/Low with continuity & recency guards
+  const metrics = computeUniverseCandleMetrics(symbolMap, globalMaxDate);
 
   // Resolve active 500-constituent Nifty 500 universe so breadth never includes rotated-out historical stocks
   const universeResolution = resolveActiveNifty500UniverseFromDb(db, globalMaxDate);

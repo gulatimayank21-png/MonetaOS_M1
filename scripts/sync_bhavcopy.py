@@ -433,6 +433,23 @@ def fetch_yahoo_adjusted_history(symbol: str, range_str: str = "5y"):
         print(f"Warning: Failed fetching Yahoo adjusted history for {yahoo_sym}: {e}")
         return []
 
+def load_base_db_covered_symbols():
+    """
+    Loads the set of symbols verified as continuously covered in the base SQLite release (v2.1.0).
+    Returns (covered_set, base_db_max_date).
+    """
+    manifest_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "base_db_covered_symbols.json")
+    if not os.path.exists(manifest_path):
+        return set(), "2026-09-11"
+    try:
+        with open(manifest_path, "r") as f:
+            data = json.load(f)
+            syms = {str(s).strip().upper() for s in (data.get("symbols") or []) if s}
+            return syms, str(data.get("max_date") or "2026-09-11")
+    except Exception as e:
+        print(f"Warning: Could not read base_db_covered_symbols.json: {e}")
+        return set(), "2026-09-11"
+
 def main():
     today = get_current_ist_date()
     print(f"Executing 7-day rolling sync starting from IST date: {today}")
@@ -494,6 +511,39 @@ def main():
                 "candles": candles,
             })
 
+    # Build persistent backfill_histories.json for any active Nifty 500 constituent missing/stale
+    # in the base SQLite release (e.g. re-inducted STLTECH or newly added stocks) OR affected by
+    # corporate actions since the base DB cutoff, so clients heal regardless of when they sync.
+    base_covered_symbols, base_db_max_date = load_base_db_covered_symbols()
+    backfill_candidates = {}
+    if base_covered_symbols:
+        for sym in sorted(nifty500_symbols_set - base_covered_symbols):
+            backfill_candidates[sym] = f"Missing/stale in base DB ({base_db_max_date})"
+
+    for a in alerts:
+        sym = a.get("symbol")
+        ex_iso = a.get("ex_date_iso")
+        if not sym or not ex_iso:
+            continue
+        if (sym in nifty500_symbols_set or a.get("is_macro_instrument")) and (base_db_max_date <= ex_iso <= yesterday_iso):
+            backfill_candidates[sym] = f"{a.get('action_type', 'CORP_ACTION')} ex-date {ex_iso}"
+
+    refreshed_by_sym = {item["symbol"]: item for item in refresh_symbols}
+    backfill_items = []
+    for sym, reason in sorted(backfill_candidates.items()):
+        if sym in refreshed_by_sym:
+            backfill_items.append({**refreshed_by_sym[sym], "reason": reason})
+            continue
+        print(f"Fetching Yahoo Finance backfill history for {sym} ({reason})...")
+        candles = fetch_yahoo_adjusted_history(sym, range_str="5y")
+        if candles:
+            backfill_items.append({
+                "symbol": sym,
+                "reason": reason,
+                "candle_count": len(candles),
+                "candles": candles,
+            })
+
     start_date_str = (today - datetime.timedelta(days=6)).strftime("%Y-%m-%d")
     end_date_str = today.strftime("%Y-%m-%d")
 
@@ -508,8 +558,16 @@ def main():
         "nifty500_constituents": constituents,
         "corporate_alerts": alerts,
         "refresh_symbols": refresh_symbols,
+        "backfill_symbols": [item["symbol"] for item in backfill_items],
         "data": all_stock_deltas,
         "macro_data": all_macro_deltas
+    }
+
+    output_backfill = {
+        "updated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "base_db_max_date": base_db_max_date,
+        "symbol_count": len(backfill_items),
+        "items": backfill_items,
     }
 
     output_alerts = {
@@ -526,11 +584,15 @@ def main():
     }
 
     deltas_path = os.path.join(PUBLIC_DIR, "latest_deltas.json")
+    backfill_path = os.path.join(PUBLIC_DIR, "backfill_histories.json")
     alerts_path = os.path.join(PUBLIC_DIR, "corporate_alerts.json")
     constituents_path = os.path.join(PUBLIC_DIR, "nifty500_constituents.json")
 
     with open(deltas_path, "w") as f:
         json.dump(output_deltas, f)
+
+    with open(backfill_path, "w") as f:
+        json.dump(output_backfill, f)
 
     with open(alerts_path, "w") as f:
         json.dump(output_alerts, f, indent=2)
@@ -546,6 +608,7 @@ def main():
     print(f"Saved {len(all_stock_deltas)} total stock candles across rolling window to {deltas_path}")
     print(f"Saved {len(all_macro_deltas)} total macro candles to {deltas_path}")
     print(f"Refreshed {len(refresh_symbols)} adjusted symbol histories via Yahoo Finance")
+    print(f"Saved {len(backfill_items)} persistent backfill histories to {backfill_path}")
     print(f"Saved {len(alerts)} corporate action alerts to {alerts_path}")
 
 if __name__ == "__main__":

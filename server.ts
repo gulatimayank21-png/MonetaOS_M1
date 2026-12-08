@@ -357,6 +357,97 @@ app.get('/api/corporate-actions', async (_req, res) => {
   return res.json({ updated_at: null, alerts_count: 0, alerts: [] });
 });
 
+// API: Fetch 5-year adjusted daily OHLCV history from Yahoo Finance for gapped/new Nifty 500 symbols
+app.get('/api/database/yahoo-history', async (req, res) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  const rawSymbols = String(req.query.symbols || '').trim();
+  const rangeStr = /^(1y|2y|5y|10y)$/i.test(String(req.query.range || ''))
+    ? String(req.query.range)
+    : '5y';
+
+  const symbols = Array.from(
+    new Set(
+      rawSymbols
+        .split(',')
+        .map((s) => s.trim().toUpperCase().replace(/\.NS$/i, ''))
+        .filter((s) => /^[A-Z0-9&-]{1,24}$/.test(s))
+    )
+  ).slice(0, 35);
+
+  if (symbols.length === 0) {
+    return res.status(400).json({ success: false, error: 'No valid symbols provided', items: [] });
+  }
+
+  const formatIstYmd = (unixSeconds: number): string => {
+    const istMs = unixSeconds * 1000 + 5.5 * 3600 * 1000;
+    return new Date(istMs).toISOString().slice(0, 10);
+  };
+
+  const items = await Promise.all(
+    symbols.map(async (sym) => {
+      try {
+        const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}.NS?range=${rangeStr}&interval=1d`;
+        const remoteRes = await fetch(url, {
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) MonetaOS/1.0',
+            Accept: 'application/json',
+          },
+          signal: AbortSignal.timeout(10000),
+        });
+        if (!remoteRes.ok) return null;
+        const payload = await remoteRes.json();
+        const chart = payload?.chart?.result?.[0];
+        if (!chart) return null;
+
+        const timestamps: number[] = chart.timestamp || [];
+        const quote = chart.indicators?.quote?.[0] || {};
+        const opens: Array<number | null> = quote.open || [];
+        const highs: Array<number | null> = quote.high || [];
+        const lows: Array<number | null> = quote.low || [];
+        const closes: Array<number | null> = quote.close || [];
+        const volumes: Array<number | null> = quote.volume || [];
+
+        const byDate = new Map<string, any>();
+        for (let i = 0; i < timestamps.length; i++) {
+          const ts = timestamps[i];
+          const c = closes[i];
+          if (ts == null || c == null || !Number.isFinite(c) || c <= 0) continue;
+          const dtStr = formatIstYmd(ts);
+          const o = opens[i] != null && Number.isFinite(opens[i] as number) ? (opens[i] as number) : c;
+          const h = highs[i] != null && Number.isFinite(highs[i] as number) ? (highs[i] as number) : c;
+          const l = lows[i] != null && Number.isFinite(lows[i] as number) ? (lows[i] as number) : c;
+          const v = volumes[i] != null && Number.isFinite(volumes[i] as number) ? Math.round(volumes[i] as number) : 0;
+          byDate.set(dtStr, {
+            symbol: sym,
+            trade_date: dtStr,
+            open: Number(o.toFixed(2)),
+            high: Number(h.toFixed(2)),
+            low: Number(l.toFixed(2)),
+            close: Number(c.toFixed(2)),
+            volume: v,
+          });
+        }
+
+        const candles = Array.from(byDate.values()).sort((a, b) =>
+          a.trade_date.localeCompare(b.trade_date)
+        );
+        if (candles.length === 0) return null;
+        return {
+          symbol: sym,
+          reason: 'Auto-heal Yahoo Finance 5y history',
+          candle_count: candles.length,
+          candles,
+        };
+      } catch {
+        return null;
+      }
+    })
+  );
+
+  const validItems = items.filter((item): item is NonNullable<typeof item> => item !== null);
+  res.json({ success: true, count: validItems.length, items: validItems });
+});
+
 app.post('/api/database/upload-historical-db', async (req, res) => {
   try {
     const filename = (req.headers['x-filename'] as string) || 'historical_market.db';

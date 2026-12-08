@@ -11,9 +11,12 @@ import { getExpectedLatestTradingDateIST } from './syncScheduleUtils';
 import { getDeltaSyncMeta, saveDeltaSyncMeta } from './indexedDbStorage';
 import { CorporateActionAlertItem } from '../types';
 import { normalizeCorporateActionAlert } from './corporateActionsFeed';
+import { subtractCalendarDays } from './candleMetrics';
 
 export const DELTA_SYNC_ENDPOINT =
   'https://gulatimayank21-png.github.io/MonetaOS_M1/latest_deltas.json';
+export const BACKFILL_HISTORIES_ENDPOINT =
+  'https://gulatimayank21-png.github.io/MonetaOS_M1/backfill_histories.json';
 
 export interface DeltaPayloadItem {
   symbol: string;
@@ -122,6 +125,314 @@ function getPayloadCoveredDates(payload: DeltaPayload): string[] {
   return [];
 }
 
+function ensureAuxMetadataTables(db: Database): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS nifty500_active_constituents (
+      symbol TEXT PRIMARY KEY,
+      company_name TEXT,
+      industry TEXT,
+      isin TEXT,
+      updated_at TEXT
+    );
+    CREATE TABLE IF NOT EXISTS corporate_action_alerts (
+      id TEXT PRIMARY KEY,
+      symbol TEXT NOT NULL,
+      series TEXT,
+      subject TEXT,
+      action_type TEXT,
+      ex_date TEXT,
+      ex_date_iso TEXT,
+      record_date TEXT,
+      ca_broadcast_date TEXT,
+      is_macro_instrument INTEGER,
+      is_nifty500 INTEGER,
+      updated_at TEXT
+    );
+    CREATE TABLE IF NOT EXISTS backfill_sync_log (
+      symbol TEXT PRIMARY KEY,
+      attempted_at TEXT NOT NULL,
+      candle_count INTEGER DEFAULT 0
+    );
+  `);
+}
+
+function createUpsertCandleBatch(
+  db: Database,
+  candleTable: string,
+  dateCol: string
+): (rows: DeltaPayloadItem[]) => void {
+  let upsertSucceeded = false;
+  return (rows: DeltaPayloadItem[]) => {
+    if (rows.length === 0) return;
+    if (!upsertSucceeded) {
+      try {
+        const upsertSql = `
+          INSERT INTO "${candleTable}" (symbol, ${dateCol}, open, high, low, close, volume)
+          VALUES (?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(symbol, ${dateCol}) DO UPDATE SET
+            open = excluded.open,
+            high = excluded.high,
+            low = excluded.low,
+            close = excluded.close,
+            volume = excluded.volume;
+        `;
+        const stmt = db.prepare(upsertSql);
+        for (const row of rows) {
+          stmt.run([
+            row.symbol,
+            row.trade_date,
+            Number(row.open),
+            Number(row.high),
+            Number(row.low),
+            Number(row.close),
+            Number(row.volume || 0),
+          ]);
+        }
+        stmt.free();
+        upsertSucceeded = true;
+        return;
+      } catch (conflictErr) {
+        console.warn('[EOD Delta Sync] ON CONFLICT failed, trying INSERT OR REPLACE fallback:', conflictErr);
+      }
+    }
+
+    const replaceSql = `
+      INSERT OR REPLACE INTO "${candleTable}" (symbol, ${dateCol}, open, high, low, close, volume)
+      VALUES (?, ?, ?, ?, ?, ?, ?);
+    `;
+    const stmt = db.prepare(replaceSql);
+    for (const row of rows) {
+      stmt.run([
+        row.symbol,
+        row.trade_date,
+        Number(row.open),
+        Number(row.high),
+        Number(row.low),
+        Number(row.close),
+        Number(row.volume || 0),
+      ]);
+    }
+    stmt.free();
+  };
+}
+
+/**
+ * Finds active Nifty 500 constituents in SQLite whose trailing 1Y history is missing or gapped
+ * (e.g. re-inducted tickers like STLTECH stopped in 2024 or newly added stocks).
+ */
+export function findGappedActiveSymbols(
+  db: Database,
+  candleTable: string,
+  dateCol: string,
+  referenceDate: string,
+  ignoreCooldown = false
+): string[] {
+  try {
+    const tblRes = db.exec(
+      "SELECT name FROM sqlite_master WHERE type='table' AND name='nifty500_active_constituents';"
+    );
+    if (!tblRes[0]?.values?.length) return [];
+
+    const activeRes = db.exec('SELECT UPPER(symbol) FROM nifty500_active_constituents;');
+    const activeSymbols = (activeRes[0]?.values || [])
+      .map((r) => String(r[0] || '').trim().toUpperCase().replace(/\.NS$/i, ''))
+      .filter(Boolean);
+    if (activeSymbols.length === 0) return [];
+
+    const recentAttemptSet = new Set<string>();
+    if (!ignoreCooldown) {
+      try {
+        const logRes = db.exec(
+          "SELECT name FROM sqlite_master WHERE type='table' AND name='backfill_sync_log';"
+        );
+        if (logRes[0]?.values?.length) {
+          const cutoffCooldown = subtractCalendarDays(referenceDate, 7);
+          const logStmt = db.prepare(
+            'SELECT UPPER(symbol) FROM backfill_sync_log WHERE attempted_at >= ?;'
+          );
+          logStmt.bind([cutoffCooldown]);
+          while (logStmt.step()) {
+            const row = logStmt.get();
+            if (row[0]) recentAttemptSet.add(String(row[0]).trim().toUpperCase());
+          }
+          logStmt.free();
+        }
+      } catch (_) {}
+    }
+
+    const cutoff1Y = subtractCalendarDays(referenceDate, 365);
+    const target3M = subtractCalendarDays(referenceDate, 91);
+    const min1YAnchor = subtractCalendarDays(cutoff1Y, 25);
+    const min3MAnchor = subtractCalendarDays(target3M, 25);
+
+    const statsStmt = db.prepare(`
+      SELECT
+        UPPER(REPLACE(symbol, '.NS', '')) AS sym,
+        COUNT(CASE WHEN "${dateCol}" >= ? THEN 1 END) AS cnt365,
+        MAX(CASE WHEN "${dateCol}" <= ? THEN "${dateCol}" END) AS anchor_3m,
+        MAX(CASE WHEN "${dateCol}" <= ? THEN "${dateCol}" END) AS anchor_1y
+      FROM "${candleTable}"
+      GROUP BY sym;
+    `);
+    statsStmt.bind([cutoff1Y, target3M, cutoff1Y]);
+
+    const statsMap = new Map<string, { cnt365: number; anchor3m: string | null; anchor1y: string | null }>();
+    while (statsStmt.step()) {
+      const r = statsStmt.get();
+      const sym = String(r[0] || '').trim().toUpperCase();
+      if (!sym) continue;
+      statsMap.set(sym, {
+        cnt365: Number(r[1] || 0),
+        anchor3m: r[2] ? String(r[2]) : null,
+        anchor1y: r[3] ? String(r[3]) : null,
+      });
+    }
+    statsStmt.free();
+
+    const gapped: string[] = [];
+    for (const sym of activeSymbols) {
+      if (recentAttemptSet.has(sym)) continue;
+      const st = statsMap.get(sym);
+      if (
+        !st ||
+        st.cnt365 < 150 ||
+        !st.anchor1y ||
+        st.anchor1y < min1YAnchor ||
+        !st.anchor3m ||
+        st.anchor3m < min3MAnchor
+      ) {
+        gapped.push(sym);
+      }
+    }
+    return gapped;
+  } catch (err) {
+    console.warn('[EOD Delta Sync] Error checking gapped active symbols:', err);
+    return [];
+  }
+}
+
+async function fetchBackfillItemsForSymbols(
+  targetSymbols: string[],
+  options?: {
+    backfillUrl?: string;
+    proxyBaseUrl?: string;
+  }
+): Promise<RefreshSymbolPayloadItem[]> {
+  if (targetSymbols.length === 0) return [];
+  const targetSet = new Set(targetSymbols.map((s) => s.toUpperCase()));
+  const collected = new Map<string, RefreshSymbolPayloadItem>();
+  const timestamp = Date.now();
+  const backfillBase = options?.backfillUrl || BACKFILL_HISTORIES_ENDPOINT;
+  const sep = backfillBase.includes('?') ? '&' : '?';
+  const backfillUrl = `${backfillBase}${sep}t=${timestamp}`;
+  const proxyBaseUrl = options?.proxyBaseUrl || '';
+
+  const ingestPayloadItems = (items: any[]) => {
+    for (const item of items) {
+      if (!item?.symbol || !Array.isArray(item.candles) || item.candles.length === 0) continue;
+      const sym = String(item.symbol).trim().toUpperCase().replace(/\.NS$/i, '');
+      if (!targetSet.has(sym) || collected.has(sym)) continue;
+      collected.set(sym, {
+        symbol: sym,
+        reason: item.reason || 'Historical gap backfill',
+        candle_count: item.candles.length,
+        candles: item.candles,
+      });
+    }
+  };
+
+  // Tier 1: Static GitHub Pages backfill_histories.json (direct, then proxy)
+  let staticJson: any = null;
+  try {
+    const res = await fetch(backfillUrl, { headers: { Accept: 'application/json' } });
+    if (res.ok) staticJson = await res.json();
+  } catch (_) {}
+
+  if (!staticJson && proxyBaseUrl) {
+    try {
+      const pUrl = `${proxyBaseUrl}/api/database/proxy-delta?url=${encodeURIComponent(backfillUrl)}`;
+      const res = await fetch(pUrl, { headers: { Accept: 'application/json' } });
+      if (res.ok) staticJson = await res.json();
+    } catch (_) {}
+  }
+
+  if (staticJson && Array.isArray(staticJson.items)) {
+    ingestPayloadItems(staticJson.items);
+  }
+
+  // Tier 2: On-demand server Yahoo Finance proxy for any remaining unhealed symbols
+  const remaining = targetSymbols.filter((s) => !collected.has(s.toUpperCase()));
+  if (remaining.length > 0 && proxyBaseUrl) {
+    try {
+      const chunk = remaining.slice(0, 35).join(',');
+      const res = await fetch(
+        `${proxyBaseUrl}/api/database/yahoo-history?symbols=${encodeURIComponent(chunk)}&range=5y`,
+        { headers: { Accept: 'application/json' } }
+      );
+      if (res.ok) {
+        const json = await res.json();
+        if (Array.isArray(json?.items)) {
+          ingestPayloadItems(json.items);
+        }
+      }
+    } catch (err) {
+      console.warn('[EOD Delta Sync] Server Yahoo history backfill warning:', err);
+    }
+  }
+
+  return Array.from(collected.values());
+}
+
+function applyRefreshItemsToDb(
+  db: Database,
+  candleTable: string,
+  dateCol: string,
+  upsertCandleBatch: (rows: DeltaPayloadItem[]) => void,
+  items: RefreshSymbolPayloadItem[]
+): string[] {
+  const refreshed: string[] = [];
+  for (const item of items) {
+    const cleanSym = item.symbol.trim().toUpperCase().replace(/\.NS$/i, '');
+    let maxYahooDate = '';
+    const normalizedCandles: DeltaPayloadItem[] = [];
+    for (const c of item.candles) {
+      if (!c.trade_date || Number(c.close) <= 0) continue;
+      if (!maxYahooDate || c.trade_date > maxYahooDate) maxYahooDate = c.trade_date;
+      normalizedCandles.push({ ...c, symbol: cleanSym });
+    }
+    if (normalizedCandles.length > 0 && maxYahooDate) {
+      db.run(
+        `DELETE FROM "${candleTable}" WHERE UPPER(symbol) IN (?, ?) AND "${dateCol}" <= ?;`,
+        [cleanSym, `${cleanSym}.NS`, maxYahooDate]
+      );
+      upsertCandleBatch(normalizedCandles);
+      refreshed.push(cleanSym);
+    }
+  }
+  return refreshed;
+}
+
+function recordBackfillAttempts(
+  db: Database,
+  symbols: string[],
+  attemptedAt: string,
+  items: RefreshSymbolPayloadItem[]
+): void {
+  if (symbols.length === 0) return;
+  const countMap = new Map<string, number>();
+  for (const it of items) {
+    countMap.set(it.symbol.toUpperCase(), it.candles.length);
+  }
+  const stmt = db.prepare(
+    `INSERT OR REPLACE INTO backfill_sync_log (symbol, attempted_at, candle_count) VALUES (?, ?, ?);`
+  );
+  for (const sym of symbols) {
+    const upper = sym.toUpperCase();
+    stmt.run([upper, attemptedAt, countMap.get(upper) || 0]);
+  }
+  stmt.free();
+}
+
 /**
  * Synchronizes new EOD candles into the active SQLite database instance.
  *
@@ -216,8 +527,57 @@ export async function syncLatestDeltas(
     const effectiveLocalMaxDate =
       hasMacroBaseline && maxLocalMacroDate < maxLocalDate ? maxLocalMacroDate : maxLocalDate;
 
+    const proxyBaseUrl = resolveProxyBaseUrl(options?.apiOrigin);
+
     if (!force && effectiveLocalMaxDate >= expectedLatestDate) {
-      const msg = `Database is already up to date through ${maxLocalDate} (latest expected NSE session: ${expectedLatestDate}). Skipped remote delta fetch.`;
+      const gappedAtGate1 = findGappedActiveSymbols(db, candleTable, dateCol, maxLocalDate, false);
+      if (gappedAtGate1.length === 0) {
+        const msg = `Database is already up to date through ${maxLocalDate} (latest expected NSE session: ${expectedLatestDate}). Skipped remote delta fetch.`;
+        onProgress(msg);
+        return {
+          syncedCount: 0,
+          macroSyncedCount: 0,
+          maxDate: maxLocalDate,
+          maxMacroDate: maxLocalMacroDate,
+          previousMaxDate: maxLocalDate,
+          message: msg,
+          timestamp: Date.now(),
+          status: 'up_to_date',
+          skippedNetworkCheck: true,
+          expectedLatestDate,
+        };
+      }
+
+      onProgress(
+        `Healing historical data gaps for ${gappedAtGate1.length} Nifty 500 constituent(s) (${gappedAtGate1.slice(0, 3).join(', ')})...`
+      );
+      const backfillItems = await fetchBackfillItemsForSymbols(gappedAtGate1, { proxyBaseUrl });
+      ensureAuxMetadataTables(db);
+      const upsertBatch = createUpsertCandleBatch(db, candleTable, dateCol);
+      db.exec('BEGIN TRANSACTION;');
+      const healedSymbols = applyRefreshItemsToDb(db, candleTable, dateCol, upsertBatch, backfillItems);
+      recordBackfillAttempts(db, gappedAtGate1, maxLocalDate, backfillItems);
+      db.exec('COMMIT;');
+
+      if (healedSymbols.length > 0) {
+        const msg = `✅ Healed historical candles for ${healedSymbols.length} constituent(s): ${healedSymbols.slice(0, 5).join(', ')}${healedSymbols.length > 5 ? ` +${healedSymbols.length - 5} more` : ''}.`;
+        onProgress(msg);
+        return {
+          syncedCount: 0,
+          macroSyncedCount: 0,
+          refreshedSymbolsCount: healedSymbols.length,
+          refreshedSymbols: healedSymbols,
+          maxDate: maxLocalDate,
+          maxMacroDate: maxLocalMacroDate,
+          previousMaxDate: maxLocalDate,
+          message: msg,
+          timestamp: Date.now(),
+          expectedLatestDate,
+          status: 'synced',
+        };
+      }
+
+      const msg = `Database is already up to date through ${maxLocalDate} (latest expected NSE session: ${expectedLatestDate}).`;
       onProgress(msg);
       return {
         syncedCount: 0,
@@ -228,7 +588,6 @@ export async function syncLatestDeltas(
         message: msg,
         timestamp: Date.now(),
         status: 'up_to_date',
-        skippedNetworkCheck: true,
         expectedLatestDate,
       };
     }
@@ -239,7 +598,6 @@ export async function syncLatestDeltas(
     const timestamp = Date.now();
     const sep = endpoint.includes('?') ? '&' : '?';
     const urlWithTimestamp = `${endpoint}${sep}t=${timestamp}`;
-    const proxyBaseUrl = resolveProxyBaseUrl(options?.apiOrigin);
     const proxyUrl = `${proxyBaseUrl}/api/database/proxy-delta?url=${encodeURIComponent(
       urlWithTimestamp
     )}`;
@@ -554,88 +912,12 @@ export async function syncLatestDeltas(
     );
 
     // Ensure auxiliary metadata tables exist before transaction
-    db.exec(`
-      CREATE TABLE IF NOT EXISTS nifty500_active_constituents (
-        symbol TEXT PRIMARY KEY,
-        company_name TEXT,
-        industry TEXT,
-        isin TEXT,
-        updated_at TEXT
-      );
-      CREATE TABLE IF NOT EXISTS corporate_action_alerts (
-        id TEXT PRIMARY KEY,
-        symbol TEXT NOT NULL,
-        series TEXT,
-        subject TEXT,
-        action_type TEXT,
-        ex_date TEXT,
-        ex_date_iso TEXT,
-        record_date TEXT,
-        ca_broadcast_date TEXT,
-        is_macro_instrument INTEGER,
-        is_nifty500 INTEGER,
-        updated_at TEXT
-      );
-    `);
+    ensureAuxMetadataTables(db);
 
     // Step 4: Batch Atomic UPSERT (Fault-tolerant: continues inserting valid candles)
     db.exec('BEGIN TRANSACTION;');
 
-    let upsertSucceeded = false;
-
-    const upsertCandleBatch = (rows: DeltaPayloadItem[]) => {
-      if (rows.length === 0) return;
-      if (!upsertSucceeded) {
-        try {
-          const upsertSql = `
-            INSERT INTO "${candleTable}" (symbol, ${dateCol}, open, high, low, close, volume)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(symbol, ${dateCol}) DO UPDATE SET
-              open = excluded.open,
-              high = excluded.high,
-              low = excluded.low,
-              close = excluded.close,
-              volume = excluded.volume;
-          `;
-          const stmt = db.prepare(upsertSql);
-
-          for (const row of rows) {
-            stmt.run([
-              row.symbol,
-              row.trade_date,
-              Number(row.open),
-              Number(row.high),
-              Number(row.low),
-              Number(row.close),
-              Number(row.volume || 0),
-            ]);
-          }
-          stmt.free();
-          upsertSucceeded = true;
-          return;
-        } catch (conflictErr) {
-          console.warn('[EOD Delta Sync] ON CONFLICT failed, trying INSERT OR REPLACE fallback:', conflictErr);
-        }
-      }
-
-      const replaceSql = `
-        INSERT OR REPLACE INTO "${candleTable}" (symbol, ${dateCol}, open, high, low, close, volume)
-        VALUES (?, ?, ?, ?, ?, ?, ?);
-      `;
-      const stmt = db.prepare(replaceSql);
-      for (const row of rows) {
-        stmt.run([
-          row.symbol,
-          row.trade_date,
-          Number(row.open),
-          Number(row.high),
-          Number(row.low),
-          Number(row.close),
-          Number(row.volume || 0),
-        ]);
-      }
-      stmt.free();
-    };
+    const upsertCandleBatch = createUpsertCandleBatch(db, candleTable, dateCol);
 
     if (matchingRecords.length > 0) {
       upsertCandleBatch(matchingRecords);
@@ -643,27 +925,9 @@ export async function syncLatestDeltas(
 
     // Apply split-/bonus-adjusted Yahoo history refreshes AFTER Bhavcopy upserts,
     // replacing historical candles up to maxYahooDate while preserving any newer post-ex-date Bhavcopy row.
-    const refreshedSymbols: string[] = [];
-    if (hasRefreshSymbols) {
-      for (const item of refreshItems) {
-        const cleanSym = item.symbol.trim().toUpperCase().replace(/\.NS$/i, '');
-        let maxYahooDate = '';
-        const normalizedCandles: DeltaPayloadItem[] = [];
-        for (const c of item.candles) {
-          if (!c.trade_date || Number(c.close) <= 0) continue;
-          if (!maxYahooDate || c.trade_date > maxYahooDate) maxYahooDate = c.trade_date;
-          normalizedCandles.push({ ...c, symbol: cleanSym });
-        }
-        if (normalizedCandles.length > 0 && maxYahooDate) {
-          db.run(
-            `DELETE FROM "${candleTable}" WHERE UPPER(symbol) IN (?, ?) AND "${dateCol}" <= ?;`,
-            [cleanSym, `${cleanSym}.NS`, maxYahooDate]
-          );
-          upsertCandleBatch(normalizedCandles);
-          refreshedSymbols.push(cleanSym);
-        }
-      }
-    }
+    const refreshedSymbols: string[] = hasRefreshSymbols
+      ? applyRefreshItemsToDb(db, candleTable, dateCol, upsertCandleBatch, refreshItems)
+      : [];
 
     // Persist active Nifty 500 constituent list (from official ind_nifty500list.csv)
     let constituentsUpdated = false;
@@ -742,7 +1006,7 @@ export async function syncLatestDeltas(
 
     db.exec('COMMIT;');
 
-    // Step 5: Query new max dates after commit
+    // Step 5: Query new max dates after commit & auto-heal any remaining gapped active constituents
     let newMaxDate = maxLocalDate;
     try {
       const newMaxRes = db.exec(`SELECT MAX("${dateCol}") AS max_date FROM "${candleTable}";`);
@@ -750,6 +1014,27 @@ export async function syncLatestDeltas(
         newMaxDate = String(newMaxRes[0].values[0][0]);
       }
     } catch (_) {}
+
+    const alreadyRefreshedSet = new Set(refreshedSymbols.map((s) => s.toUpperCase()));
+    const remainingGapped = findGappedActiveSymbols(db, candleTable, dateCol, newMaxDate, force).filter(
+      (s) => !alreadyRefreshedSet.has(s)
+    );
+    if (remainingGapped.length > 0) {
+      onProgress(
+        `Backfilling historical candles for ${remainingGapped.length} gapped/new constituent(s)...`
+      );
+      const backfillItems = await fetchBackfillItemsForSymbols(remainingGapped, { proxyBaseUrl });
+      db.exec('BEGIN TRANSACTION;');
+      const healed = applyRefreshItemsToDb(db, candleTable, dateCol, upsertCandleBatch, backfillItems);
+      recordBackfillAttempts(db, remainingGapped, newMaxDate, backfillItems);
+      db.exec('COMMIT;');
+      for (const h of healed) {
+        if (!alreadyRefreshedSet.has(h)) {
+          refreshedSymbols.push(h);
+          alreadyRefreshedSet.add(h);
+        }
+      }
+    }
 
     let newMaxMacroDate = maxLocalMacroDate;
     try {

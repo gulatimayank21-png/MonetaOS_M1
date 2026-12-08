@@ -150,7 +150,9 @@ export function evaluateUniverseMomentum(
       (stock.rank1Y ?? Number.POSITIVE_INFINITY) > cutoffRank;
 
     let disqualificationReason: string;
-    if (failed52W && failedOverlap) {
+    if (stock.hasIncompleteHistory) {
+      disqualificationReason = stock.historyGapReason || 'Incomplete 1Y price history';
+    } else if (failed52W && failedOverlap) {
       disqualificationReason = `Outside ${cutoffLabel} 1M∩3M∩1Y & >${resolvedFilters.maxDistance52WHighPct}% off 52W High`;
     } else if (failed52W) {
       const distStr =
@@ -238,10 +240,18 @@ export function calculateUniverseMetrics(
     };
   }
 
-  // 1. Sort copies to determine ranks (1 = highest return)
-  const sorted1M = [...rawStocks].sort((a, b) => b.return1M - a.return1M);
-  const sorted3M = [...rawStocks].sort((a, b) => b.return3M - a.return3M);
-  const sorted1Y = [...rawStocks].sort((a, b) => b.return1Y - a.return1Y);
+  // 1. Sort copies to determine ranks (1 = highest return; incomplete history always ranks after complete history)
+  const sortByReturn = (extractor: (s: StockRecord) => number) =>
+    [...rawStocks].sort((a, b) => {
+      const aInc = Boolean(a.hasIncompleteHistory);
+      const bInc = Boolean(b.hasIncompleteHistory);
+      if (aInc !== bInc) return aInc ? 1 : -1;
+      return extractor(b) - extractor(a);
+    });
+
+  const sorted1M = sortByReturn((s) => s.return1M);
+  const sorted3M = sortByReturn((s) => s.return3M);
+  const sorted1Y = sortByReturn((s) => s.return1Y);
 
   const rank1MMap = new Map<string, number>();
   const rank3MMap = new Map<string, number>();
@@ -293,13 +303,15 @@ export function calculateUniverseMetrics(
     const inTop3M = r3 <= cutoffRank;
     const inTop1Y = rY <= cutoffRank;
 
-    let isOverlapping = inTop1M && inTop3M && inTop1Y;
+    let isOverlapping = !stock.hasIncompleteHistory && inTop1M && inTop3M && inTop1Y;
     if (filters.enforce52WHigh && !isWithin52W) {
       isOverlapping = false;
     }
 
-    // Composite momentum score (0 to 100)
-    const compositeScore = Number((0.3 * p1 + 0.35 * p3 + 0.35 * pY).toFixed(1));
+    // Composite momentum score (0 to 100); incomplete-history stocks are zeroed so they cannot sort to the top
+    const compositeScore = stock.hasIncompleteHistory
+      ? 0
+      : Number((0.3 * p1 + 0.35 * p3 + 0.35 * pY).toFixed(1));
 
     // Determine rebalance status simulation:
     // If previous returns were top tier but currently slipped out of 1M or 3M -> 'slipped_exit'

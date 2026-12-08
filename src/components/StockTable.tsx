@@ -452,7 +452,15 @@ export const StockTable: React.FC<StockTableProps> = ({
                     {/* Quant Status & Rebalance Trigger */}
                     <td className="py-3 px-3 text-center">
                       <div className="flex flex-col items-center gap-1">
-                        {stock.isOverlappingWinner ? (
+                        {stock.hasIncompleteHistory ? (
+                          <span
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-100 text-amber-800 border border-amber-300"
+                            title={stock.historyGapReason || 'Incomplete 1Y price history'}
+                          >
+                            <AlertTriangle className="w-2.5 h-2.5 text-amber-600" />
+                            Incomplete 1Y
+                          </span>
+                        ) : stock.isOverlappingWinner ? (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300 shadow-2xs">
                             <Sparkles className="w-2.5 h-2.5 text-emerald-600" />
                             SUPER-TREND

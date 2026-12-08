@@ -227,6 +227,8 @@ export default function App() {
               return1Y: computed.return1Y,
               previousReturn1M: computed.previousReturn1M ?? stock.previousReturn1M,
               previousReturn3M: computed.previousReturn3M ?? stock.previousReturn3M,
+              hasIncompleteHistory: computed.hasIncompleteHistory,
+              historyGapReason: computed.historyGapReason,
             };
           }
           return stock;
@@ -257,6 +259,8 @@ export default function App() {
               return1Y: computed.return1Y,
               previousReturn1M: computed.previousReturn1M,
               previousReturn3M: computed.previousReturn3M,
+              hasIncompleteHistory: computed.hasIncompleteHistory,
+              historyGapReason: computed.historyGapReason,
             });
           }
         }
