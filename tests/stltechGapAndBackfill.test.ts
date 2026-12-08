@@ -5,10 +5,15 @@ import {
   computeUniverseCandleMetrics,
   computeSymbolHorizonMetrics,
   DailyCandlePoint,
+  resolveBroadUniverseSessionDate,
   subtractCalendarDays,
 } from '../src/utils/candleMetrics';
 import { calculateUniverseMetrics, evaluateUniverseMomentum } from '../src/utils/quantEngine';
-import { syncLatestDeltas, findGappedActiveSymbols } from '../src/utils/deltaSyncService';
+import {
+  syncLatestDeltas,
+  findGappedActiveSymbols,
+  getUniverseBaselineMaxDate,
+} from '../src/utils/deltaSyncService';
 import { buildMarketMatrix, executeRealDataBacktest } from '../src/utils/realDataBacktestEngine';
 import { StockRecord } from '../src/types';
 
@@ -370,5 +375,89 @@ describe('STLTECH Multi-Year Gap Guard, Calendar Lookbacks & Auto-Heal Backfill'
 
     const stlTrades = summary.sampleTrades.filter((t) => t.ticker === 'STLTECH');
     assert.strictEqual(stlTrades.length, 0, 'Backtester must never enter STLTECH across a multi-year candle gap');
+  });
+
+  it('5. Broad-universe session detection prevents 27 Yahoo-ahead candles from hijacking Gate 1 or Market Breadth', async () => {
+    const SQL = await initSqlJs();
+    const db = new SQL.Database();
+    db.exec(`
+      CREATE TABLE daily_ohlcv (
+        symbol TEXT NOT NULL,
+        trade_date TEXT NOT NULL,
+        open REAL,
+        high REAL,
+        low REAL,
+        close REAL,
+        volume INTEGER,
+        PRIMARY KEY (symbol, trade_date)
+      );
+      CREATE TABLE macro_daily (
+        trade_date TEXT NOT NULL,
+        index_name TEXT NOT NULL,
+        open REAL,
+        high REAL,
+        low REAL,
+        close REAL NOT NULL,
+        volume INTEGER,
+        PRIMARY KEY (trade_date, index_name)
+      );
+    `);
+
+    const symbolMap = new Map<string, DailyCandlePoint[]>();
+    const activeSet = new Set<string>();
+
+    // 120 Bhavcopy stocks ending on 2026-12-07
+    for (let i = 1; i <= 120; i++) {
+      const sym = `STK${i}`;
+      activeSet.add(sym);
+      const pts: DailyCandlePoint[] = [{ date: '2026-12-07', high: 102, low: 98, close: 100 }];
+      symbolMap.set(sym, pts);
+      db.run(`INSERT INTO daily_ohlcv VALUES (?, ?, ?, ?, ?, ?, ?)`, [sym, '2026-12-07', 100, 102, 98, 100, 10000]);
+    }
+    // 27 Yahoo-backfilled stocks already have 2026-12-08
+    for (let i = 1; i <= 27; i++) {
+      const sym = `STK${i}`;
+      symbolMap.get(sym)!.push({ date: '2026-12-08', high: 103, low: 99, close: 101 });
+      db.run(`INSERT INTO daily_ohlcv VALUES (?, ?, ?, ?, ?, ?, ?)`, [sym, '2026-12-08', 101, 103, 99, 101, 10000]);
+    }
+    db.run(`INSERT INTO macro_daily VALUES (?, ?, ?, ?, ?, ?, ?)`, ['2026-12-07', 'NIFTY 500', 22800, 22900, 22750, 22850, 0]);
+
+    // Broad-universe session date must be 2026-12-07 (120 stocks), NOT 2026-12-08 (27 stocks)
+    assert.strictEqual(resolveBroadUniverseSessionDate(symbolMap, activeSet), '2026-12-07');
+    assert.strictEqual(getUniverseBaselineMaxDate(db, 'daily_ohlcv', 'trade_date'), '2026-12-07');
+
+    // Gate 1 on 2026-12-08 evening must NOT skip, and must fetch 2026-12-08 Bhavcopy for remaining stocks
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () => {
+      const bhavRows = Array.from({ length: 120 }, (_, idx) => ({
+        symbol: `STK${idx + 1}`,
+        trade_date: '2026-12-08',
+        open: 101,
+        high: 103,
+        low: 99,
+        close: 101,
+        volume: 10000,
+      }));
+      return new Response(
+        JSON.stringify({
+          end_date: '2026-12-08',
+          data: bhavRows,
+          macro_data: [{ index_name: 'NIFTY 500', trade_date: '2026-12-08', open: 22850, high: 22950, low: 22800, close: 22900, volume: 0 }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as typeof fetch;
+
+    try {
+      const res = await syncLatestDeltas(db, {
+        now: new Date('2026-12-08T15:00:00.000Z'), // 20:30 IST -> expects 2026-12-08
+      });
+      assert.strictEqual(res.status, 'synced');
+      assert.strictEqual(res.syncedCount, 120, 'Must sync all 120 Bhavcopy rows for 2026-12-08');
+      assert.strictEqual(getUniverseBaselineMaxDate(db, 'daily_ohlcv', 'trade_date'), '2026-12-08');
+    } finally {
+      globalThis.fetch = originalFetch;
+      db.close();
+    }
   });
 });

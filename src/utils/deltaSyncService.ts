@@ -383,12 +383,49 @@ async function fetchBackfillItemsForSymbols(
   return Array.from(collected.values());
 }
 
+/**
+ * Resolves the latest full-universe trading session date in SQLite (requiring >= 100 distinct
+ * symbols on that date when the DB holds >= 100 symbols) so a small subset of Yahoo-backfilled
+ * symbols cannot artificially advance maxLocalDate ahead of the NSE Bhavcopy universe.
+ */
+export function getUniverseBaselineMaxDate(
+  db: Database,
+  candleTable: string,
+  dateCol: string
+): string {
+  try {
+    const symCountRes = db.exec(`SELECT COUNT(DISTINCT symbol) FROM "${candleTable}";`);
+    const distinctCount = Number(symCountRes[0]?.values?.[0]?.[0] || 0);
+    if (distinctCount >= 100) {
+      const broadRes = db.exec(`
+        SELECT "${dateCol}"
+        FROM "${candleTable}"
+        GROUP BY "${dateCol}"
+        HAVING COUNT(DISTINCT UPPER(REPLACE(symbol, '.NS', ''))) >= 100
+        ORDER BY "${dateCol}" DESC
+        LIMIT 1;
+      `);
+      if (broadRes[0]?.values?.[0]?.[0]) {
+        return String(broadRes[0].values[0][0]);
+      }
+    }
+    const maxDateRes = db.exec(`SELECT MAX("${dateCol}") AS max_date FROM "${candleTable}";`);
+    if (maxDateRes[0]?.values?.[0]?.[0]) {
+      return String(maxDateRes[0].values[0][0]);
+    }
+  } catch (err) {
+    console.warn('[EOD Delta Sync] Could not query baseline max date, defaulting to 2015-01-01:', err);
+  }
+  return '2015-01-01';
+}
+
 function applyRefreshItemsToDb(
   db: Database,
   candleTable: string,
   dateCol: string,
   upsertCandleBatch: (rows: DeltaPayloadItem[]) => void,
-  items: RefreshSymbolPayloadItem[]
+  items: RefreshSymbolPayloadItem[],
+  maxAllowedDate?: string
 ): string[] {
   const refreshed: string[] = [];
   for (const item of items) {
@@ -397,6 +434,7 @@ function applyRefreshItemsToDb(
     const normalizedCandles: DeltaPayloadItem[] = [];
     for (const c of item.candles) {
       if (!c.trade_date || Number(c.close) <= 0) continue;
+      if (maxAllowedDate && c.trade_date > maxAllowedDate) continue;
       if (!maxYahooDate || c.trade_date > maxYahooDate) maxYahooDate = c.trade_date;
       normalizedCandles.push({ ...c, symbol: cleanSym });
     }
@@ -501,16 +539,8 @@ export async function syncLatestDeltas(
       console.warn('[EOD Delta Sync] Table init check for macro_daily warning:', tblErr);
     }
 
-    // Step 1: Check Local Baseline Dates (Stocks & Macro)
-    let maxLocalDate = '2015-01-01';
-    try {
-      const maxDateRes = db.exec(`SELECT MAX("${dateCol}") AS max_date FROM "${candleTable}";`);
-      if (maxDateRes[0]?.values?.[0]?.[0]) {
-        maxLocalDate = String(maxDateRes[0].values[0][0]);
-      }
-    } catch (err) {
-      console.warn('[EOD Delta Sync] Could not query max stock date, defaulting to 2015-01-01:', err);
-    }
+    // Step 1: Check Local Baseline Dates (Stocks anchored to broad-universe session & Macro)
+    const maxLocalDate = getUniverseBaselineMaxDate(db, candleTable, dateCol);
 
     let maxLocalMacroDate = '2015-01-01';
     try {
@@ -555,7 +585,14 @@ export async function syncLatestDeltas(
       ensureAuxMetadataTables(db);
       const upsertBatch = createUpsertCandleBatch(db, candleTable, dateCol);
       db.exec('BEGIN TRANSACTION;');
-      const healedSymbols = applyRefreshItemsToDb(db, candleTable, dateCol, upsertBatch, backfillItems);
+      const healedSymbols = applyRefreshItemsToDb(
+        db,
+        candleTable,
+        dateCol,
+        upsertBatch,
+        backfillItems,
+        maxLocalDate !== '2015-01-01' ? maxLocalDate : undefined
+      );
       recordBackfillAttempts(db, gappedAtGate1, maxLocalDate, backfillItems);
       db.exec('COMMIT;');
 
@@ -1006,14 +1043,8 @@ export async function syncLatestDeltas(
 
     db.exec('COMMIT;');
 
-    // Step 5: Query new max dates after commit & auto-heal any remaining gapped active constituents
-    let newMaxDate = maxLocalDate;
-    try {
-      const newMaxRes = db.exec(`SELECT MAX("${dateCol}") AS max_date FROM "${candleTable}";`);
-      if (newMaxRes[0]?.values?.[0]?.[0]) {
-        newMaxDate = String(newMaxRes[0].values[0][0]);
-      }
-    } catch (_) {}
+    // Step 5: Query new broad-universe max date after commit & auto-heal any remaining gapped active constituents
+    const newMaxDate = getUniverseBaselineMaxDate(db, candleTable, dateCol);
 
     const alreadyRefreshedSet = new Set(refreshedSymbols.map((s) => s.toUpperCase()));
     const remainingGapped = findGappedActiveSymbols(db, candleTable, dateCol, newMaxDate, force).filter(
@@ -1025,7 +1056,14 @@ export async function syncLatestDeltas(
       );
       const backfillItems = await fetchBackfillItemsForSymbols(remainingGapped, { proxyBaseUrl });
       db.exec('BEGIN TRANSACTION;');
-      const healed = applyRefreshItemsToDb(db, candleTable, dateCol, upsertCandleBatch, backfillItems);
+      const healed = applyRefreshItemsToDb(
+        db,
+        candleTable,
+        dateCol,
+        upsertCandleBatch,
+        backfillItems,
+        newMaxDate !== '2015-01-01' ? newMaxDate : undefined
+      );
       recordBackfillAttempts(db, remainingGapped, newMaxDate, backfillItems);
       db.exec('COMMIT;');
       for (const h of healed) {

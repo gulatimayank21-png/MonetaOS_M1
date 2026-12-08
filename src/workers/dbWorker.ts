@@ -44,6 +44,7 @@ import {
   computeUniverseCandleMetrics,
   DailyCandlePoint,
   diffCalendarDays,
+  resolveBroadUniverseSessionDate,
 } from '../utils/candleMetrics';
 
 export const DEFAULT_DB_URL = DB_DOWNLOAD_URL;
@@ -584,7 +585,17 @@ function computeLatestMetricsFromDb(db: Database): {
     list.push({ date: dt, high: h, low: l, close: c });
   }
 
-  let globalMaxDate = '';
+  // Resolve active 500-constituent Nifty 500 universe first so breadth and EOD anchor
+  // always reflect the full active constituent session (never a small Yahoo backfill subset).
+  const universeResolution = resolveActiveNifty500UniverseFromDb(db);
+  const activeNifty500Set = universeResolution.activeSet;
+
+  // Determine broad-universe EOD anchor date: latest date covered by >= 100 active symbols
+  // (or >= 50% of symbols for small test DBs) so partial Yahoo dates cannot hijack breadth.
+  const globalMaxDate = resolveBroadUniverseSessionDate(symbolMap, activeNifty500Set);
+
+  // Clamp any stray symbols with dates ahead of globalMaxDate back to the broad-universe EOD session
+  const anchoredSymbolMap = new Map<string, DailyCandlePoint[]>();
   const ema50Multiplier = 2 / (50 + 1);
   const symbolLatestBreadth: Array<{
     cleanSymbol: string;
@@ -596,13 +607,17 @@ function computeLatestMetricsFromDb(db: Database): {
     len: number;
   }> = [];
 
-  for (const [sym, candles] of symbolMap.entries()) {
-    if (candles.length === 0) continue;
+  for (const [sym, rawCandles] of symbolMap.entries()) {
+    let endIdx = rawCandles.length;
+    while (endIdx > 0 && globalMaxDate && rawCandles[endIdx - 1].date > globalMaxDate) {
+      endIdx--;
+    }
+    if (endIdx === 0) continue;
+    const candles = endIdx === rawCandles.length ? rawCandles : rawCandles.slice(0, endIdx);
+    anchoredSymbolMap.set(sym, candles);
+
     const len = candles.length;
     const last = candles[len - 1];
-    if (!globalMaxDate || last.date > globalMaxDate) {
-      globalMaxDate = last.date;
-    }
 
     // 50-day EMA, 50-day SMA, and 200-day SMA across contiguous recent candles for EOD Market Breadth
     // Reset moving averages if a multi-month (>120d) data gap occurs (e.g. discontinued & re-inducted ticker)
@@ -640,12 +655,11 @@ function computeLatestMetricsFromDb(db: Database): {
   }
 
   // Compute calendar-anchored 1M/3M/1Y returns and 52W High/Low with continuity & recency guards
-  const metrics = computeUniverseCandleMetrics(symbolMap, globalMaxDate);
+  const metrics = computeUniverseCandleMetrics(anchoredSymbolMap, globalMaxDate);
 
-  // Resolve active 500-constituent Nifty 500 universe so breadth never includes rotated-out historical stocks
-  const universeResolution = resolveActiveNifty500UniverseFromDb(db, globalMaxDate);
-  const activeNifty500Set = universeResolution.activeSet;
-  const corporateAlerts = readCorporateAlertsFromDb(db, activeNifty500Set);
+  const finalUniverse = resolveActiveNifty500UniverseFromDb(db, globalMaxDate);
+  const finalActiveSet = finalUniverse.activeSet;
+  const corporateAlerts = readCorporateAlertsFromDb(db, finalActiveSet);
 
   // Compute finalized EOD Market Breadth (% > 50 EMA / 50 DMA / 200 DMA) strictly on active Nifty 500 on globalMaxDate
   let above50EmaCount = 0;
@@ -655,7 +669,7 @@ function computeLatestMetricsFromDb(db: Database): {
   for (let i = 0; i < symbolLatestBreadth.length; i++) {
     const item = symbolLatestBreadth[i];
     if (
-      activeNifty500Set.has(item.cleanSymbol) &&
+      finalActiveSet.has(item.cleanSymbol) &&
       item.len > 50 &&
       item.lastDate === globalMaxDate &&
       item.close > 0
@@ -680,7 +694,7 @@ function computeLatestMetricsFromDb(db: Database): {
     aboveCount: above50EmaCount,
     totalCount,
     maxDate: globalMaxDate,
-    universeSource: universeResolution.source,
+    universeSource: finalUniverse.source,
   });
 
   return {
@@ -689,7 +703,7 @@ function computeLatestMetricsFromDb(db: Database): {
     totalComputed: metrics.length,
     eodMacroSnapshot,
     corporateAlerts,
-    nifty500Constituents: universeResolution.constituents,
+    nifty500Constituents: finalUniverse.constituents,
   };
 }
 

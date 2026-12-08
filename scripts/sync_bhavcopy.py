@@ -499,10 +499,14 @@ def main():
             if new_sym not in refresh_candidates:
                 refresh_candidates[new_sym] = "New Nifty 500 constituent addition"
 
+    max_bhavcopy_date = max(active_dates_collected) if active_dates_collected else None
+
     refresh_symbols = []
     for sym, reason in list(refresh_candidates.items())[:20]:
         print(f"Fetching Yahoo Finance adjusted history for {sym} ({reason})...")
         candles = fetch_yahoo_adjusted_history(sym, range_str="5y")
+        if max_bhavcopy_date:
+            candles = [c for c in candles if c["trade_date"] <= max_bhavcopy_date]
         if candles:
             refresh_symbols.append({
                 "symbol": sym,
@@ -536,6 +540,8 @@ def main():
             continue
         print(f"Fetching Yahoo Finance backfill history for {sym} ({reason})...")
         candles = fetch_yahoo_adjusted_history(sym, range_str="5y")
+        if max_bhavcopy_date:
+            candles = [c for c in candles if c["trade_date"] <= max_bhavcopy_date]
         if candles:
             backfill_items.append({
                 "symbol": sym,

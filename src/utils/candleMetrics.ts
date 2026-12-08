@@ -319,3 +319,42 @@ export function computeUniverseCandleMetrics(
 
   return metrics;
 }
+
+/**
+ * Resolves the latest broad-universe EOD session date from per-symbol candle arrays
+ * so a small Yahoo backfill subset (e.g. 27 stocks) cannot advance globalMaxDate / Market Breadth
+ * ahead of the full NSE Bhavcopy universe.
+ */
+export function resolveBroadUniverseSessionDate(
+  symbolMap: Map<string, DailyCandlePoint[]>,
+  activeSet?: Set<string>
+): string {
+  let rawMaxDate = '';
+  const dateActiveCountMap = new Map<string, number>();
+
+  for (const [sym, candles] of symbolMap.entries()) {
+    if (candles.length === 0) continue;
+    const isActive = !activeSet || activeSet.size === 0 || activeSet.has(sym);
+    const seenDates = new Set<string>();
+    const scanStart = Math.max(0, candles.length - 15);
+    for (let idx = scanStart; idx < candles.length; idx++) {
+      const dt = candles[idx].date;
+      if (!rawMaxDate || dt > rawMaxDate) rawMaxDate = dt;
+      if (isActive && !seenDates.has(dt)) {
+        seenDates.add(dt);
+        dateActiveCountMap.set(dt, (dateActiveCountMap.get(dt) || 0) + 1);
+      }
+    }
+  }
+
+  const activePoolSize = activeSet && activeSet.size > 0 ? activeSet.size : symbolMap.size;
+  const minBroadThreshold =
+    activePoolSize >= 100 ? 100 : Math.max(1, Math.floor(activePoolSize * 0.5));
+  let broadDate = '';
+  for (const [dt, cnt] of dateActiveCountMap.entries()) {
+    if (cnt >= minBroadThreshold && (!broadDate || dt > broadDate)) {
+      broadDate = dt;
+    }
+  }
+  return broadDate || rawMaxDate;
+}
