@@ -17,6 +17,7 @@ import type {
   BacktestCompleteResponse,
   SyncDeltasResultResponse,
   LatestMetricsResultResponse,
+  ExportDbResultResponse,
   ErrorResponse,
   DbStatusData,
 } from '../workers/dbWorker';
@@ -36,6 +37,7 @@ import {
   DB_FILENAME,
 } from '../constants/database';
 import { DeltaSyncResult } from '../utils/deltaSyncService';
+import type { ExportedDatabasePayload } from '../utils/dbExport';
 
 export type SyncStatus = 'idle' | 'checking' | 'downloading' | 'ready' | 'error';
 
@@ -60,6 +62,7 @@ export interface UseHistoricalDataSyncReturn {
   recomputeLatestDB: (forceRedownload?: boolean) => Promise<any>;
   runQuery: <T = any>(sql: string, params?: any[]) => Promise<T[]>;
   runRealBacktest: (config: BacktestConfig) => Promise<{ summary: BacktestSummary; executionTimeMs: number }>;
+  exportMergedDatabase: () => Promise<ExportedDatabasePayload>;
   checkCache: () => void;
 }
 
@@ -421,6 +424,21 @@ export function useHistoricalDataSync(): UseHistoricalDataSyncReturn {
           break;
         }
 
+        case 'EXPORT_DB_RESULT': {
+          const res = response as ExportDbResultResponse;
+          if (pending) {
+            pending.resolve({
+              buffer: res.buffer,
+              filename: res.filename,
+              sizeBytes: res.sizeBytes,
+              maxDate: res.maxDate,
+              version: res.version,
+            } as ExportedDatabasePayload);
+            pendingRequestsRef.current.delete(id);
+          }
+          break;
+        }
+
         case 'ERROR': {
           const res = response as ErrorResponse;
           console.error('[Worker Error Encountered]:', res.error);
@@ -625,6 +643,18 @@ export function useHistoricalDataSync(): UseHistoricalDataSyncReturn {
     [getNextId, sendWorkerMessage]
   );
 
+  // Export the live merged SQLite database (baseline + applied deltas & backfills)
+  const exportMergedDatabase = useCallback(
+    async (): Promise<ExportedDatabasePayload> => {
+      const id = getNextId();
+      return sendWorkerMessage({
+        id,
+        type: 'EXPORT_DB',
+      });
+    },
+    [getNextId, sendWorkerMessage]
+  );
+
   return {
     status,
     progress,
@@ -646,6 +676,7 @@ export function useHistoricalDataSync(): UseHistoricalDataSyncReturn {
     recomputeLatestDB,
     runQuery,
     runRealBacktest,
+    exportMergedDatabase,
     checkCache,
   };
 }

@@ -59,7 +59,8 @@ export type WorkerRequestType =
   | 'EXECUTE_QUERY'
   | 'RUN_BACKTEST'
   | 'SYNC_DELTAS'
-  | 'COMPUTE_LATEST_METRICS';
+  | 'COMPUTE_LATEST_METRICS'
+  | 'EXPORT_DB';
 
 export interface CheckCacheRequest {
   id: string;
@@ -106,6 +107,11 @@ export interface ComputeLatestMetricsRequest {
   type: 'COMPUTE_LATEST_METRICS';
 }
 
+export interface ExportDbRequest {
+  id: string;
+  type: 'EXPORT_DB';
+}
+
 export type WorkerRequest =
   | CheckCacheRequest
   | WarmupDbRequest
@@ -113,7 +119,8 @@ export type WorkerRequest =
   | ExecuteQueryRequest
   | RunBacktestRequest
   | SyncDeltasRequest
-  | ComputeLatestMetricsRequest;
+  | ComputeLatestMetricsRequest
+  | ExportDbRequest;
 
 export type WorkerResponseType =
   | 'PROGRESS'
@@ -124,6 +131,7 @@ export type WorkerResponseType =
   | 'BACKTEST_COMPLETE'
   | 'SYNC_DELTAS_RESULT'
   | 'LATEST_METRICS_RESULT'
+  | 'EXPORT_DB_RESULT'
   | 'ERROR';
 
 export interface ProgressResponse {
@@ -213,6 +221,16 @@ export interface BacktestCompleteResponse {
   executionTimeMs: number;
 }
 
+export interface ExportDbResultResponse {
+  id: string;
+  type: 'EXPORT_DB_RESULT';
+  buffer: ArrayBuffer;
+  filename: string;
+  sizeBytes: number;
+  maxDate: string;
+  version?: string;
+}
+
 export interface ErrorResponse {
   id: string;
   type: 'ERROR';
@@ -229,6 +247,7 @@ export type WorkerResponse =
   | BacktestCompleteResponse
   | SyncDeltasResultResponse
   | LatestMetricsResultResponse
+  | ExportDbResultResponse
   | ErrorResponse;
 
 // --- Worker State ---
@@ -1520,6 +1539,50 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           corporateAlerts: calc.corporateAlerts,
           nifty500Constituents: calc.nifty500Constituents,
         } as LatestMetricsResultResponse);
+        break;
+      }
+
+      case 'EXPORT_DB': {
+        let cachedVersion = cachedStatus?.version;
+        if (!dbInstance) {
+          const cached = await getDatabaseBuffer();
+          if (cached && cached.buffer) {
+            const SQL = await getSQL();
+            rawBuffer = cached.buffer;
+            dbInstance = new SQL.Database(new Uint8Array(cached.buffer));
+            cachedVersion = cached.version;
+          } else {
+            throw new Error('Historical SQLite database is not loaded. Please wait for sync or download first.');
+          }
+        }
+
+        // Export live in-memory SQLite instance so all applied EOD deltas & backfills are included
+        const exportedBinary = dbInstance.export();
+        const exportBuffer = exportedBinary.buffer.slice(
+          exportedBinary.byteOffset,
+          exportedBinary.byteOffset + exportedBinary.byteLength
+        );
+        const status = cachedStatus || inspectDatabase(dbInstance, exportBuffer.byteLength, cachedVersion);
+        const dateSuffix = status.maxDate && status.maxDate !== 'N/A' ? `_${status.maxDate}` : '';
+        const baseName = DB_FILENAME.replace(/\.db$/i, '');
+        const filename = `${baseName}_merged${dateSuffix}.db`;
+
+        const postTransferMessage = self.postMessage as unknown as (
+          message: ExportDbResultResponse,
+          transfer: Transferable[]
+        ) => void;
+        postTransferMessage(
+          {
+            id,
+            type: 'EXPORT_DB_RESULT',
+            buffer: exportBuffer,
+            filename,
+            sizeBytes: exportBuffer.byteLength,
+            maxDate: status.maxDate || 'N/A',
+            version: status.version || cachedVersion,
+          },
+          [exportBuffer]
+        );
         break;
       }
 

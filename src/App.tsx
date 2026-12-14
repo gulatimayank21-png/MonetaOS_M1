@@ -950,6 +950,8 @@ export default function App() {
             dbSyncProgress={dbSync.progress}
             dbSyncMessage={dbSync.progressMessage}
             deltaSyncCount={dbSync.deltaSync?.syncedCount}
+            isDbReady={dbSync.status === 'ready'}
+            onExportMergedDb={dbSync.exportMergedDatabase}
           />
 
           <div className="flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500 pt-2 border-t border-slate-100">
@@ -1059,6 +1061,10 @@ export default function App() {
       <DatabaseUploadModal
         isOpen={isDbUploadOpen}
         onClose={() => setIsDbUploadOpen(false)}
+        clientDbStats={dbSync.dbStats}
+        isClientDbReady={dbSync.status === 'ready'}
+        onExportMergedDb={dbSync.exportMergedDatabase}
+        deltaSyncCount={dbSync.deltaSync?.syncedCount}
         onDatabaseLoaded={() => {
           setRefreshNotification('10-Year Angel One database mounted successfully!');
           setTimeout(() => setRefreshNotification(null), 5000);

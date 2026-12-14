@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { Clock, Database, ShieldCheck, AlertCircle, CalendarClock, DownloadCloud, Sparkles, ChevronDown, ChevronUp, Layers } from 'lucide-react';
+import { Clock, Database, ShieldCheck, AlertCircle, CalendarClock, DownloadCloud, Sparkles, ChevronDown, ChevronUp, Layers, Download, Loader2 } from 'lucide-react';
 import { DataFetchInfo } from '../types';
 import { getSyncScheduleDetails } from '../utils/syncScheduleUtils';
+import { exportAndDownloadMergedDb, ExportedDatabasePayload } from '../utils/dbExport';
 
 interface DataFreshnessBarProps {
   dataFetchInfo: DataFetchInfo;
@@ -13,6 +14,8 @@ interface DataFreshnessBarProps {
   dbSyncProgress?: number;
   dbSyncMessage?: string;
   deltaSyncCount?: number;
+  isDbReady?: boolean;
+  onExportMergedDb?: () => Promise<ExportedDatabasePayload>;
 }
 
 export const DataFreshnessBar: React.FC<DataFreshnessBarProps> = ({
@@ -22,9 +25,24 @@ export const DataFreshnessBar: React.FC<DataFreshnessBarProps> = ({
   dbSyncStatus = 'ready',
   dbSyncProgress = 0,
   dbSyncMessage,
-  deltaSyncCount,
+  isDbReady = false,
+  onExportMergedDb,
 }) => {
   const [isExpanded, setIsExpanded] = useState(false);
+  const [isExporting, setIsExporting] = useState(false);
+
+  const handleDownloadClick = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!onExportMergedDb || !isDbReady || isExporting) return;
+    setIsExporting(true);
+    try {
+      await exportAndDownloadMergedDb(onExportMergedDb);
+    } catch (err) {
+      console.error('Merged DB export error:', err);
+    } finally {
+      setIsExporting(false);
+    }
+  };
 
   const syncDetails = getSyncScheduleDetails(
     dataFetchInfo.dbTradeDate || '2026-09-15',
@@ -67,7 +85,24 @@ export const DataFreshnessBar: React.FC<DataFreshnessBarProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-2 self-end sm:self-auto shrink-0">
+        <div className="flex items-center gap-2.5 self-end sm:self-auto shrink-0">
+          {onExportMergedDb && (
+            <button
+              type="button"
+              id="btn-download-merged-db-footer"
+              onClick={handleDownloadClick}
+              disabled={!isDbReady || isExporting}
+              title="Download merged SQLite database (.db) containing baseline + all synced EOD deltas"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700 transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+            >
+              {isExporting ? (
+                <Loader2 className="w-3 h-3 animate-spin" />
+              ) : (
+                <Download className="w-3 h-3" />
+              )}
+              <span>{isExporting ? 'Exporting...' : 'Download .db'}</span>
+            </button>
+          )}
           <span className="text-[11px] text-slate-400 font-medium group-hover:text-emerald-400 transition-colors flex items-center gap-1">
             {isExpanded ? 'Hide Architecture Specs' : 'View Setup & Specs'}
             {isExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}

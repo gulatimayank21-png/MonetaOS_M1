@@ -13,7 +13,10 @@ import {
   Clock,
   Sparkles,
   ArrowRight,
+  Download,
 } from 'lucide-react';
+import type { DbStatusData } from '../workers/dbWorker';
+import { exportAndDownloadMergedDb, ExportedDatabasePayload } from '../utils/dbExport';
 
 interface DatabaseMetadata {
   isLoaded: boolean;
@@ -32,16 +35,25 @@ interface DatabaseUploadModalProps {
   isOpen: boolean;
   onClose: () => void;
   onDatabaseLoaded?: () => void;
+  clientDbStats?: DbStatusData | null;
+  isClientDbReady?: boolean;
+  onExportMergedDb?: () => Promise<ExportedDatabasePayload>;
+  deltaSyncCount?: number;
 }
 
 export const DatabaseUploadModal: React.FC<DatabaseUploadModalProps> = ({
   isOpen,
   onClose,
   onDatabaseLoaded,
+  clientDbStats,
+  isClientDbReady = false,
+  onExportMergedDb,
+  deltaSyncCount,
 }) => {
   const [dbMeta, setDbMeta] = useState<DatabaseMetadata | null>(null);
   const [isLoadingStatus, setIsLoadingStatus] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
+  const [isExportingDb, setIsExportingDb] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploadStatusText, setUploadStatusText] = useState('');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
@@ -187,6 +199,23 @@ export const DatabaseUploadModal: React.FC<DatabaseUploadModalProps> = ({
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   };
 
+  const handleDownloadMergedDb = async () => {
+    if (!onExportMergedDb || isExportingDb) return;
+    setIsExportingDb(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const exported = await exportAndDownloadMergedDb(onExportMergedDb);
+      setSuccessMsg(
+        `Exported ${exported.filename} (${formatBytes(exported.sizeBytes)}) with baseline + delta add-ons through ${exported.maxDate}.`
+      );
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Failed to export merged SQLite database.');
+    } finally {
+      setIsExportingDb(false);
+    }
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs animate-in fade-in duration-200"
@@ -225,6 +254,73 @@ export const DatabaseUploadModal: React.FC<DatabaseUploadModalProps> = ({
 
         {/* Modal Body */}
         <div className="p-6 overflow-y-auto space-y-6">
+          {/* Merged Client SQLite Export Card (Baseline + Deltas) */}
+          {onExportMergedDb && (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-4 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-emerald-900">
+                    <Database className="w-4 h-4 text-emerald-600" />
+                    <span>Merged SQLite Instance (Baseline + Deltas)</span>
+                  </div>
+                  <p className="text-[11px] text-slate-600 mt-1">
+                    Download the complete client-side SQLite `.db` file containing the baseline archive merged with all synced EOD candles, macro series, and constituent backfills.
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  id="btn-download-merged-db-modal"
+                  disabled={!isClientDbReady || isExportingDb}
+                  onClick={handleDownloadMergedDb}
+                  className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl text-xs font-bold bg-slate-900 hover:bg-slate-800 text-emerald-400 shadow-xs transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer shrink-0"
+                >
+                  {isExportingDb ? (
+                    <>
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      <span>Exporting .db...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Download Merged .db</span>
+                    </>
+                  )}
+                </button>
+              </div>
+
+              {clientDbStats && (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+                  <div className="p-2 bg-white rounded-lg border border-emerald-200/80">
+                    <span className="text-[10px] text-slate-400 font-bold uppercase">Merged Rows</span>
+                    <div className="font-mono font-bold text-slate-900 text-xs mt-0.5">
+                      {clientDbStats.totalCandles.toLocaleString()}
+                      {deltaSyncCount ? ` (+${deltaSyncCount})` : ''}
+                    </div>
+                  </div>
+                  <div className="p-2 bg-white rounded-lg border border-emerald-200/80">
+                    <span className="text-[10px] text-slate-400 font-bold uppercase">Symbols</span>
+                    <div className="font-mono font-bold text-emerald-700 text-xs mt-0.5">
+                      {clientDbStats.uniqueSymbols}
+                    </div>
+                  </div>
+                  <div className="p-2 bg-white rounded-lg border border-emerald-200/80">
+                    <span className="text-[10px] text-slate-400 font-bold uppercase">Date Range</span>
+                    <div className="font-mono font-semibold text-slate-800 text-[11px] mt-0.5 truncate">
+                      {clientDbStats.minDate} → {clientDbStats.maxDate}
+                    </div>
+                  </div>
+                  <div className="p-2 bg-white rounded-lg border border-emerald-200/80">
+                    <span className="text-[10px] text-slate-400 font-bold uppercase">Export Size</span>
+                    <div className="font-mono font-bold text-slate-800 text-xs mt-0.5">
+                      {formatBytes(clientDbStats.sizeBytes)}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Active Database Status Card */}
           <div className="rounded-xl border border-slate-200/90 bg-slate-50/50 p-4">
             <div className="flex items-center justify-between mb-3">

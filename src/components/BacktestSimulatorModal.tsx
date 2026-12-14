@@ -40,6 +40,7 @@ import {
   BookmarkPlus,
   Briefcase,
   ArrowRight,
+  Download,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -76,6 +77,7 @@ import {
   saveStrategy,
   applyStrategyToPortfolio,
 } from '../utils/portfolioStrategyManager';
+import { exportAndDownloadMergedDb } from '../utils/dbExport';
 
 interface BacktestSimulatorModalProps {
   isOpen: boolean;
@@ -131,9 +133,11 @@ export const BacktestSimulatorModal: React.FC<BacktestSimulatorModalProps> = ({
     startWarmup,
     syncDeltas,
     runRealBacktest,
+    exportMergedDatabase,
   } = useHistoricalDataSync();
 
   const [isSyncingDeltas, setIsSyncingDeltas] = useState(false);
+  const [isExportingDb, setIsExportingDb] = useState(false);
   const [deltaSyncFeedback, setDeltaSyncFeedback] = useState<string | null>(null);
   const [showMissingAuditDetails, setShowMissingAuditDetails] = useState(false);
   const [isDeltaWarningDismissed, setIsDeltaWarningDismissed] = useState(false);
@@ -502,6 +506,36 @@ export const BacktestSimulatorModal: React.FC<BacktestSimulatorModalProps> = ({
                 >
                   <RefreshCw className={`w-3.5 h-3.5 text-indigo-600 ${syncStatus === 'downloading' ? 'animate-spin' : ''}`} />
                   <span>Re-download DB</span>
+                </button>
+
+                <button
+                  type="button"
+                  id="btn-download-merged-db-backtest"
+                  onClick={async () => {
+                    if (syncStatus !== 'ready' || isExportingDb || isExecutingQuery) return;
+                    setIsExportingDb(true);
+                    setDeltaSyncFeedback('Exporting merged .db...');
+                    try {
+                      const exported = await exportAndDownloadMergedDb(exportMergedDatabase);
+                      setDeltaSyncFeedback(`Downloaded ${exported.filename}`);
+                      setTimeout(() => setDeltaSyncFeedback(null), 5000);
+                    } catch {
+                      setDeltaSyncFeedback('Export failed');
+                      setTimeout(() => setDeltaSyncFeedback(null), 4000);
+                    } finally {
+                      setIsExportingDb(false);
+                    }
+                  }}
+                  disabled={syncStatus !== 'ready' || isExportingDb || isExecutingQuery}
+                  className="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-white border border-slate-300 text-slate-800 hover:bg-slate-100 hover:border-slate-400 transition-colors inline-flex items-center gap-1.5 shadow-2xs cursor-pointer disabled:opacity-50"
+                  title="Download merged SQLite database (.db) with baseline + all synced deltas"
+                >
+                  {isExportingDb ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-slate-600" />
+                  ) : (
+                    <Download className="w-3.5 h-3.5 text-slate-700" />
+                  )}
+                  <span>{isExportingDb ? 'Exporting...' : 'Download .db'}</span>
                 </button>
 
                 <button
